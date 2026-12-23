@@ -59,6 +59,7 @@ export type { Provider, ModelCaps, ModelPrice } from "./providers.js";
 export { resolveModel, isOfferedModel, fetchChatModels, defaultModel } from "./models.js";
 export type { ModelEntry, ModelScope } from "./models.js";
 export { computeTrueCostMicros, nextGrantAtUTC, PENDING_TIMEOUT_MS } from "./credits.js";
+export { MICROS_PER_POINT } from "./allowance.js";
 export { getChatImagesConfig, CHAT_IMAGES_DEFAULTS } from "./chat-images.js";
 export { getChatVoiceConfig, CHAT_VOICE_DEFAULTS, TRANSCRIBE_MODEL } from "./chat-voice.js";
 export { renderItemContext } from "./chat/input.js";

@@ -73,7 +73,7 @@ Hono hosts use `app.route("/", chat.app)` instead of `chat.fetch`.
 
 | Field | Required | Notes |
 |---|---|---|
-| `db` | yes | D1 holding the four tables |
+| `db` | yes | D1 holding the five tables |
 | `kv` | no | Reads `chat_images` and `chat_voice` keys for runtime limits |
 | `images` | no | R2 bucket; without it image generation is refused |
 | `providers` | yes | Enabled providers and keys; `openai.relay` adds a fallback for region-blocked requests. Voice transcription and image generation are OpenAI-only |
@@ -82,11 +82,31 @@ Hono hosts use `app.route("/", chat.app)` instead of `chat.fetch`.
 | `prompt.brand` | yes | Product name in the system prompt |
 | `prompt.system` | no | Replace the whole system prompt |
 | `prompt.context` | no | Render the request's `context` into the system prompt; ignored when absent |
-| `credits` | no | `dailyGrant`, `rateCard`, `globalBudgetMicros`; defaults exported as `DEFAULT_CREDITS` |
+| `credits` | no | `dailyGrant`, `rateCard`, `globalBudgetMicros`, `allowance`; defaults exported as `DEFAULT_CREDITS`. See [Pro monthly allowance](#pro-monthly-allowance) |
 | `logging` | no | Write user questions to `chat_logs` (default `true`). `{ retentionDays: 90 }` also keeps logging on and lets `chat.purge` delete rows older than that, up to 1000 per run. Without it logs are kept forever |
 | `onBlocked` | no | Called when a request is refused by quota, for analytics |
 
 `createChat(resolve, { basePath })` changes the mount point (default `/api`).
+
+## Pro monthly allowance
+
+By default every tier spends daily credits. Set `credits.allowance` to meter Pro by real cost over a month instead:
+
+```ts
+credits: {
+  allowance: { proMicros: 10_000_000, enforce: false },                              // $10 at list price = 1000 points
+  globalBudgetMicros: { anonymous: 2_000_000, user: 2_000_000, pro: 13_000_000 },    // optional third pool
+}
+```
+
+- **What counts:** Pro calls to non-free models, web search and image generation, at list price. Chat on a free model and voice input stay included and are only bounded by `dailyGrant.pro` per day.
+- **Period:** one calendar month from the first Pro request, then the next one opens on the next request. It does not follow the billing date, because this library knows nothing about subscriptions. Unused allowance does not roll over, and a changed `proMicros` applies from the next period.
+- **`enforce: false` (default)** records usage and changes nothing else: daily credits still decide, and no response differs. Compare `allowances.used_micros` with your intended limit, then set `enforce: true`.
+- **`globalBudgetMicros.pro`** gives Pro its own daily circuit breaker. When metered usage trips it, included Pro chat keeps working. Without it Pro shares the `user` pool.
+
+## Upgrading to 0.4.0
+
+Apply `0003_allowances.sql` and `0004_usage_events_allowance.sql` **before** deploying, even if you do not enable the allowance: `chat.reclaim` reads the new columns. `0004` is not idempotent; its header explains how to recover. If your host deletes accounts, delete `allowances` rows by `identity_id` as well.
 
 ## Lower-level exports
 

@@ -1,14 +1,14 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { handleChatModels } from "../../src/handlers/models.js";
 import { clearModelsCache, resolveFreeModels } from "../../src/models.js";
-import type { ChatContext } from "../../src/config.js";
+import { DEFAULT_CREDITS, type ChatContext } from "../../src/config.js";
 import { json } from "./helpers.js";
 
 afterEach(() => { clearModelsCache(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const req = (method: string) => new Request("https://api.trendingai.cn/api/chat/models", { method });
 const ctxWith = (providers: ChatContext["providers"], free?: string[]) =>
-  ({ providers, freeModels: resolveFreeModels(providers, free) }) as ChatContext;
+  ({ providers, freeModels: resolveFreeModels(providers, free), credits: DEFAULT_CREDITS }) as ChatContext;
 const openaiOnly = ctxWith({ openai: { apiKey: "k" } });
 
 describe("GET /api/chat/models", () => {
