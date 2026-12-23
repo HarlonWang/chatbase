@@ -31,7 +31,7 @@ export interface CreditsConfig {
 
 export interface ModelsConfig {
   /**
-   * 免费档（anonymous / user）可用的模型，首个为默认模型；须属于已启用的厂商。
+   * 免费档（anonymous / user）可用的模型，首个为默认模型；须属于已启用的厂商且已登记牌价。
    * 不给则取已启用厂商的内置免费模型；两者皆空时解析上下文直接抛错。
    */
   free?: string[];

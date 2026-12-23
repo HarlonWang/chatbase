@@ -92,7 +92,7 @@
 | `messages` | 是 | 非空数组，`role` 只能是 `user` / `assistant`，末条必须是 `user`。服务端只取最近 12 条且总字符不超 16000，超出从最旧端丢弃 |
 | `messages[].content` | 是 | `assistant` 只能是字符串；`user` 可以是字符串或 parts 数组。parts 只接受 `text` 与 `image_url`，图片只接受 `data:image/(jpeg\|png\|webp);base64,` 内嵌形式，不接受 http URL |
 | `lang` | 否 | `zh` 用中文，其余一律英文 |
-| `model` | 否 | 目录里的 id。缺省回落 `default`。免费档只接受免费白名单内的 id，其余回落 `default`；Pro 档按服务端准入规则放行（每家厂商各有一条 id 形状规则，OpenAI 另有最低版本阈值；厂商改名后的旧 id 经别名表换成正式 id 再裁决，账本与响应都记正式 id），目录是该规则的展示结果而非判据，形状合法但上游不存在或已退役的 id 会直接失败并返回 502 `upstream_error`，额度退还。客户端应只发送当前目录里的 id |
+| `model` | 否 | 目录里的 id。缺省回落 `default`。免费档只接受免费白名单内的 id，其余回落 `default`；Pro 档按服务端准入规则放行（每家厂商各有一条 id 形状规则，OpenAI 另有最低版本阈值，且该 id 必须已登记牌价，不满足的回落 `default`；厂商改名后的旧 id 经别名表换成正式 id 再裁决，账本与响应都记正式 id），目录是该规则的展示结果而非判据，形状合法但上游不存在或已退役的 id 会直接失败并返回 502 `upstream_error`，额度退还。客户端应只发送当前目录里的 id |
 | `stream` | 否 | `true` 走 SSE；缺省或 `false` 返回一次性 JSON（旧形态，退役观察中，新客户端必须传 `true`） |
 | `search` | 否 | `true` 开联网搜索，按搜索费率计额度。**仅 Pro**（非 Pro 档 403 `search_requires_pro`，客户端应在开启前已拦） |
 | `imageGeneration` **[v3 新增]** | 否 | `true` 开图片生成：服务端给所选模型挂 `image_generation` 工具，由模型判断生成或编辑。**仅 Pro、仅流式、仅 `caps.imageGeneration` 的模型**。按图片生成费率预扣（10）；模型最终未出图时只按普通对话计并退还差额，`done` 后以 `/api/quota` 为准。**与 `search` 互斥**：同时为 `true` 时服务端忽略 `search`（单条消息只挂生图工具、最多一张图），客户端应把两个开关做成互斥。开启时若末条消息未附图，服务端会把历史里最近一张本服务签发的生成图（`/api/chat/generated-images/…`）作为参考图带回上游，使「换个背景」这类跟进能编辑上一张 |
