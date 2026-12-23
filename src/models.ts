@@ -4,7 +4,7 @@
 import type { ProviderContext, ProviderId, Tier } from "./config.js";
 import { isRegionBlocked, fetchWithRelayFallback } from "./llm.js";
 import {
-  PROVIDER_LIST, canonicalModel, capsOf, minTierOf, providerOwning, hasModelPrice,
+  PROVIDER_LIST, canonicalModel, capsOf, compareModelIds, minTierOf, providerOwning, hasModelPrice,
   type ModelCaps, type Provider,
 } from "./providers.js";
 
@@ -131,7 +131,7 @@ function logDrift(p: Provider, upstream: Set<string>, offered: string[]): void {
 }
 
 /**
- * 供选择器用的统一目录（缓存 1h）：按注册表顺序逐家追加，每家内部按该家的 sort 排，默认模型提到所属厂商的首位——
+ * 供选择器用的统一目录（缓存 1h）：按注册表顺序逐家追加，每家内部按 compareModelIds 排，默认模型提到所属厂商的首位——
  * 免费用户只能用它，不能让他先翻过一串锁着的新模型。
  * 一家拉取失败只影响它自己那段。
  */
@@ -143,7 +143,7 @@ export async function fetchChatModels(ctx: ModelScope, now: number = Date.now())
   const first = defaultModel(ctx);
   const list = PROVIDER_LIST.flatMap((p, i) =>
     [...results[i].ids]
-      .sort((a, b) => Number(b === first) - Number(a === first) || p.catalog.sort(a, b))
+      .sort((a, b) => Number(b === first) - Number(a === first) || compareModelIds(a, b))
       .map((id) => entry(ctx, id, p)));
   // 失败降级只短缓存，避免一次冷拉失败让 chip 全局隐身 1h
   modelsCache = { list, expiresAt: now + (ok ? CACHE_TTL_MS : FAILURE_TTL_MS) };

@@ -3,7 +3,7 @@
 //
 // 一家厂商 = 一个条目，分四段：
 //   transport  baseUrl / relay / requestDefaults —— 怎么打上游（凭据由宿主 ChatConfig.providers 给）
-//   catalog    owns / admit / displayName / sort / free / defaultTier —— 模型的存在性从厂商 /models 拉，
+//   catalog    owns / admit / displayName / free / defaultTier —— 模型的存在性从厂商 /models 拉，
 //              这里只写「哪些可提供、怎么展示、默认什么档」的策略；不写模型列表
 //   aliases    厂商改名后的旧 id → 新 id，请求进来先换名再准入、计价、记账
 //   prices     牌价（微美元 / 1M tokens），厂商 API 不给价，只能人工登记；overrides 是按 id 的能力 / 档位例外
@@ -39,7 +39,6 @@ export interface Provider {
     owns: (id: string) => boolean;
     admit: (id: string) => boolean;
     displayName: (id: string) => string;
-    sort: (a: string, b: string) => number;
     /** 内置免费白名单：宿主未给 ChatConfig.models.free 时的缺省（安全下限，唯一硬编码） */
     free: string[];
     defaultTier: Tier;
@@ -99,13 +98,6 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
         const base = (suffix ? id.slice(0, -(suffix.length + 1)) : id).replace(/^gpt/i, "GPT");
         return suffix ? `${base} ${suffix.split("-").map(capitalize).join(" ")}` : base;
       },
-      // 版本降序：厂商上新快，升序会把最新的挤到列表末尾。同版本内裸别名在前、其余按 id 字母序
-      sort(a, b) {
-        const pa = parseGptModel(a)!, pb = parseGptModel(b)!;
-        return pb.major - pa.major || pb.minor - pa.minor
-          || (pa.suffix ? 1 : 0) - (pb.suffix ? 1 : 0)
-          || a.localeCompare(b);
-      },
       free: ["gpt-5.6-luna"],
       defaultTier: "pro",
     },
@@ -142,7 +134,6 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
       admit: (id) => /^deepseek-[a-z0-9.-]+$/.test(id) && !/^deepseek-(chat|reasoner)$/.test(id) && !/-exp$/.test(id),
       /** deepseek-flash → DeepSeek Flash；deepseek-v4-pro → DeepSeek V4 Pro */
       displayName: (id) => `DeepSeek ${id.slice("deepseek-".length).split("-").map(capitalize).join(" ")}`,
-      sort: (a, b) => a.localeCompare(b),
       free: [],
       defaultTier: "pro",
     },
@@ -179,7 +170,6 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
       },
       /** glm-5.3 → GLM-5.3；glm-5.3-flash → GLM-5.3 Flash */
       displayName: (id) => `GLM-${id.slice("glm-".length).split("-").map(capitalize).join(" ")}`,
-      sort: (a, b) => a.localeCompare(b),
       free: [],
       defaultTier: "pro",
     },
@@ -194,6 +184,23 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
 };
 
 export const PROVIDER_LIST: Provider[] = Object.values(PROVIDERS);
+
+// id 里第一处数字即版本：gpt-6.1-sol → 6.1，deepseek-v4-pro → 4，claude-opus-5-6 → 5.6。
+// 次版本至多两位且后面不再跟数字，免得把日期快照当成次版本（claude-opus-5-20260101 → 5）
+const MODEL_VERSION = /(\d+)(?:[.-](\d{1,2})(?!\d))?/;
+
+/**
+ * 目录排序，所有厂商共用（新接厂商不必另写）：版本降序——升序会把最新的挤到列表末尾；同版本按 id 字母序，裸名自然在前。
+ * 不带版本号的 id（deepseek-flash）是厂商始终指向最新一代的名字，排最前。
+ */
+export function compareModelIds(a: string, b: string): number {
+  const [va, vb] = [a, b].map((id) => {
+    const m = MODEL_VERSION.exec(id);
+    return m ? [Number(m[1]), Number(m[2] ?? 0)] : [Infinity, 0];
+  });
+  if (va[0] !== vb[0]) return vb[0] - va[0];
+  return vb[1] - va[1] || a.localeCompare(b);
+}
 
 /** 别名 → 正式 id；非别名原样返回。请求、计价、记账都以正式 id 为准 */
 export function canonicalModel(modelId: string): string {
