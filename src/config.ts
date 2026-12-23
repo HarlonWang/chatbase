@@ -154,7 +154,7 @@ export function resolveContext(config: ChatConfig, basePath = "/api"): ChatConte
 
 function checkAllowance(allowance: NonNullable<CreditsConfig["allowance"]>): NonNullable<CreditsConfig["allowance"]> {
   // 对外按点下发，非整点会让客户端显示的额度与实际拦截对不上
-  if (!(allowance.proMicros > 0) || allowance.proMicros % MICROS_PER_POINT !== 0) {
+  if (!Number.isInteger(allowance.proMicros) || allowance.proMicros < 1 || allowance.proMicros % MICROS_PER_POINT !== 0) {
     throw new Error(`[chatbase] credits.allowance.proMicros must be a positive multiple of ${MICROS_PER_POINT}, got ${allowance.proMicros}`);
   }
   return allowance;

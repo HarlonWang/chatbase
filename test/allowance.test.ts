@@ -57,7 +57,7 @@ describe("credits.allowance 配置自检", () => {
     prompt: { brand: "x" }, credits: { allowance: { proMicros } },
   });
   it("非正数或非整点直接抛错，不留到运行时把人全拦住", () => {
-    for (const bad of [0, -10_000, 1.5, 9_999, NaN]) expect(build(bad)).toThrow(/proMicros/);
+    for (const bad of [0, -10_000, 1.5, 9_999, NaN, "10000"]) expect(build(bad as number)).toThrow(/proMicros/);
     expect(build(10_000_000)).not.toThrow();
   });
 });
