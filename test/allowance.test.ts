@@ -56,9 +56,8 @@ describe("credits.allowance 配置自检", () => {
     db: {} as D1Database, providers: { openai: { apiKey: "k" } }, resolveTier: () => ({ tier: "anonymous" }),
     prompt: { brand: "x" }, credits: { allowance: { proMicros } },
   });
-  it("非正整数直接抛错，不留到运行时把人全拦住", () => {
-    expect(build(0)).toThrow(/proMicros/);
-    expect(build(1.5)).toThrow(/proMicros/);
+  it("非正数或非整点直接抛错，不留到运行时把人全拦住", () => {
+    for (const bad of [0, -10_000, 1.5, 9_999, NaN]) expect(build(bad)).toThrow(/proMicros/);
     expect(build(10_000_000)).not.toThrow();
   });
 });

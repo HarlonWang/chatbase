@@ -15,6 +15,8 @@ export interface ModelEntry {
   provider: ProviderId;
   providerName: string;
   caps: ModelCaps;
+  /** 消耗等级，仅 /chat/models 在启用月度额度后附带，见 allowance.ts 的 costLevelOf */
+  costLevel?: 0 | 1 | 2 | 3;
 }
 
 /** 模型裁决所需的上下文：已启用的厂商 + 解析后的免费白名单（ChatContext 满足此形状） */

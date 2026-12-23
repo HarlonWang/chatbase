@@ -252,10 +252,11 @@ export async function runBillingGate(
     return { error: "quota_global", resetAt: nextGrantAtUTC(day) };
   }
   let identity = await resolveIdentity(ctx, { installId, userSub });
-  const config = metered ? ctx.credits.allowance! : null;
-  const enforced = config?.enforce === true;
+  const config = tier === "pro" ? ctx.credits.allowance : undefined;
+  // 包含在订阅内的调用也开期：周期从首次以 Pro 使用起算，不是从首次用高阶模型起算
   const allowance = config ? await ensureAllowance(ctx, identity.id, config) : null;
-  const hold: AllowanceHold | null = allowance ? { id: allowance.id, reservedMicros: estimateMicros(model, feature) } : null;
+  const enforced = metered && config?.enforce === true;
+  const hold: AllowanceHold | null = allowance && metered ? { id: allowance.id, reservedMicros: estimateMicros(model, feature) } : null;
   if (!enforced) identity = await ensureDailyGrant(ctx, identity, tier, day);
   const credits = enforced ? 0 : ctx.credits.rateCard[feature] ?? 1;
 
@@ -338,9 +339,11 @@ export async function settleUsage(
   const tokensIn = usage?.prompt_tokens ?? 0;
   const tokensOut = usage?.completion_tokens ?? 0;
   const imageGenerationCalls = usage?.image_generation_calls ?? 0;
-  const trueCost = costMicros ?? computeTrueCostMicros(
+  let trueCost = costMicros ?? computeTrueCostMicros(
     model, tokensIn, tokensOut, usage?.search_calls ?? 0, usage?.cached_tokens ?? 0, imageGenerationCalls, usage?.cache_write_tokens ?? 0,
   );
+  // 成功但上游没给 token 用量：计入月度额度的调用按预扣估算记，不能当成免费
+  if (allowance && costMicros == null && tokensIn + tokensOut === 0) trueCost = Math.max(trueCost, allowance.reservedMicros);
   // 失败没给原因统一记 unknown 而非 NULL——NULL 已被历史行占用为「无从得知」
   const reason = ok ? null : (failReason ?? "unknown");
   // 开了生图但模型判断不必出图：只按普通 chat 计，多预扣的部分退还

@@ -73,6 +73,21 @@ describe("enforce：按月度额度拦截", () => {
     expect(await balance()).toBe(DEFAULT_CREDITS.dailyGrant.pro - 1);
   });
 
+  it("首次以 Pro 使用默认模型就开期，之后的高阶调用沿用同一期", async () => {
+    const g = await gate(ENFORCE, { model: LUNA }) as Passed;
+    expect(g.allowance).toBeNull();
+    const [opened] = await allowances();
+    expect(opened.used_micros).toBe(0);
+    expect((await gate(ENFORCE) as Passed).allowance!.id).toBe(opened.id);
+  });
+
+  it("成功但上游没给用量：按预扣估算记账，不当成免费", async () => {
+    const g = await gate(ENFORCE) as Passed;
+    await settle(ENFORCE, g, true, { usage: null });
+    expect((await allowances())[0].used_micros).toBe(g.allowance!.reservedMicros);
+    expect(await ledgerSum(g.allowance!.id)).toBe(g.allowance!.reservedMicros);
+  });
+
   it("用完 → quota_device + scope，恢复时刻是本期结束；默认对话照常", async () => {
     const onBlocked = vi.fn();
     const ctx = { ...ENFORCE, onBlocked };
@@ -233,13 +248,13 @@ describe("HTTP 链路", () => {
 
   it("enforce：目录带 costLevel", async () => {
     stubUpstream();
-    const { body } = await call(app({ allowance: { proMicros: 1, enforce: true } }), "/chat/models");
+    const { body } = await call(app({ allowance: { proMicros: 10_000, enforce: true } }), "/chat/models");
     expect(Object.fromEntries(body.models.map((m: any) => [m.id, m.costLevel]))).toEqual({ [LUNA]: 0, [ASTRA]: 3 });
   });
 
   it("只记不拦：对外接口与未启用时一致，但 /quota 已开期", async () => {
     stubUpstream();
-    const shadow = app({ allowance: { proMicros: 1 } });
+    const shadow = app({ allowance: { proMicros: 10_000 } });
     const off = app({});
     expect((await call(shadow, "/quota")).body).toEqual((await call(off, "/quota")).body);
     expect((await call(shadow, "/chat/models")).body).toEqual((await call(off, "/chat/models")).body);
@@ -247,7 +262,7 @@ describe("HTTP 链路", () => {
   });
 
   it("免费档不开期、不下发", async () => {
-    const { body } = await call(app({ allowance: { proMicros: 1, enforce: true } }, "user"), "/quota");
+    const { body } = await call(app({ allowance: { proMicros: 10_000, enforce: true } }, "user"), "/quota");
     expect(body.allowance).toBeUndefined();
     expect(await allowances()).toHaveLength(0);
   });

@@ -1,6 +1,7 @@
 // 宿主与本库的唯一配置边界。本库不认识用户与订阅：档位由宿主的 resolveTier 裁决后传入。
 
 import { resolveFreeModels } from "./models.js";
+import { MICROS_PER_POINT } from "./allowance.js";
 
 export type Tier = "anonymous" | "user" | "pro";
 
@@ -28,7 +29,7 @@ export interface CreditsConfig {
   /** 全局日预算（微美元）。匿名 / 登录分池；给了 pro 则 Pro 再单独成池，不给则与 user 同池 */
   globalBudgetMicros: { anonymous: number; user: number; pro?: number };
   /**
-   * Pro 月度额度，不给 = 不启用。proMicros 为每期额度（微美元牌价，10_000 = 1 点），开期时写入，改动只影响下一期。
+   * Pro 月度额度，不给 = 不启用。proMicros 为每期额度（微美元牌价，10_000 = 1 点，须为整点），开期时写入，改动只影响下一期。
    * enforce 默认 false：只记用量，拦截与对外接口都和未启用时一致；true 才按月度额度拦截并对客户端可见。
    */
   allowance?: { proMicros: number; enforce?: boolean };
@@ -152,8 +153,9 @@ export function resolveContext(config: ChatConfig, basePath = "/api"): ChatConte
 }
 
 function checkAllowance(allowance: NonNullable<CreditsConfig["allowance"]>): NonNullable<CreditsConfig["allowance"]> {
-  if (!Number.isInteger(allowance.proMicros) || allowance.proMicros < 1) {
-    throw new Error(`[chatbase] credits.allowance.proMicros must be a positive integer, got ${allowance.proMicros}`);
+  // 对外按点下发，非整点会让客户端显示的额度与实际拦截对不上
+  if (!(allowance.proMicros > 0) || allowance.proMicros % MICROS_PER_POINT !== 0) {
+    throw new Error(`[chatbase] credits.allowance.proMicros must be a positive multiple of ${MICROS_PER_POINT}, got ${allowance.proMicros}`);
   }
   return allowance;
 }
