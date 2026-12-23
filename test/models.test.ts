@@ -149,6 +149,7 @@ describe("fetchChatModels", () => {
       ok: true,
       json: async () => ({ data: [{ id: "gpt-5.6-luna" }, { id: "gpt-6-luna" }, { id: "gpt-6.1-sol" }] }),
     }));
+    await fetchChatModels(ctxWith({ openai: { apiKey: "k" } }), 3650); // 先按内置默认缓存一份，换配置后不得沿用
     const list = await fetchChatModels(ctxWith({ openai: { apiKey: "k" } }, ["gpt-6-luna"]), 3700);
     expect(openaiIds(list)).toEqual(["gpt-6-luna", "gpt-6.1-sol", "gpt-5.6-luna"]);
   });
