@@ -63,13 +63,13 @@ describe("providers 注册表", () => {
     expect(minTierOf("glm-5.3")).toBe("pro");
     expect(minTierOf("glm-5.3-flash")).toBe("pro");
     expect(priceOf("glm-5.3")).toEqual({ inPerM: 1_143_000, cachedInPerM: 286_000, outPerM: 4_000_000 });
-    expect(priceOf("glm-5.4")).toBeUndefined();
+    expect(priceOf("glm-5.4")).toEqual(priceOf("glm-5.3"));
     expect(PROVIDERS.zhipu.requestDefaults).toEqual({ reasoning: { effort: "low" }, store: false });
 
     const { admit, displayName } = PROVIDERS.zhipu.catalog;
     expect(admit("glm-5.3")).toBe(true);
     expect(admit("glm-5.3-flash")).toBe(true);
-    expect(admit("glm-5.10")).toBe(true);           // 未登记的新型号放行，靠牌价漂移日志提醒补价
+    expect(admit("glm-5.10")).toBe(true);           // 只看形状；上架还要登记牌价（models.ts）
     expect(admit("glm-5.2")).toBe(false);           // 5.3 之前的旧代
     expect(admit("glm-5-turbo")).toBe(false);
     expect(admit("glm-5.3-flashx")).toBe(false);

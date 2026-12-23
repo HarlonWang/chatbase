@@ -3,6 +3,7 @@ import {
   resolveModel, resolveFreeModels, fetchChatModels, clearModelsCache, type ModelEntry, type ModelScope,
 } from "../src/models.js";
 import { resolveContext, type ChatContext } from "../src/config.js";
+import { PROVIDERS } from "../src/providers.js";
 
 const CACHE_1H = 60 * 60 * 1000;
 const ctxWith = (providers: ChatContext["providers"], free?: string[]) =>
@@ -38,13 +39,15 @@ describe("resolveModel（服务端模型强制）", () => {
   it("free：分档模型不在白名单 → 降级默认", () => {
     expect(resolveModel(ALL, "user", "gpt-5.6-sol")).toBe(DEFAULT_MODEL);
   });
-  it("pro：新一代 / 新分档名 / 任意后缀，只要 ≥ 5.6 即放行（新模型零登记上架）", () => {
-    expect(resolveModel(ALL, "pro", "gpt-6-astra")).toBe("gpt-6-astra");
-    expect(resolveModel(ALL, "pro", "gpt-6")).toBe("gpt-6");                  // 裸名 6.0 ≥ 5.6
-    expect(resolveModel(ALL, "pro", "gpt-6.1-nova")).toBe("gpt-6.1-nova");    // 未见过的分档名
-    expect(resolveModel(ALL, "pro", "gpt-5.7-terra")).toBe("gpt-5.7-terra");
-    expect(resolveModel(ALL, "pro", "gpt-7")).toBe("gpt-7");
-    expect(resolveModel(ALL, "pro", "gpt-5.6-chat-latest")).toBe("gpt-5.6-chat-latest"); // 多段后缀
+  it("pro：已登记牌价的新一代与变体 → 用之", () => {
+    for (const id of ["gpt-6-astra", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra-healthcare"]) {
+      expect(resolveModel(ALL, "pro", id)).toBe(id);
+    }
+  });
+  it("pro：形状合法但没登记牌价 → 降级默认（算不出成本的模型不提供）", () => {
+    for (const id of ["gpt-6", "gpt-6.1-nova", "gpt-5.7-terra", "gpt-7", "gpt-5.6-chat-latest"]) {
+      expect(resolveModel(ALL, "pro", id)).toBe(DEFAULT_MODEL);
+    }
   });
   it("pro：旧于阈值 / 日期快照 / 非法 → 降级默认", () => {
     expect(resolveModel(ALL, "pro", "gpt-5-pro")).toBe(DEFAULT_MODEL);        // 5.0 变体，被版本阈值挡
@@ -124,23 +127,21 @@ describe("fetchChatModels", () => {
     expect(list.filter((m) => m.provider === "openai").every((m) => m.id === "gpt-5.6-luna" || m.minTier === "pro")).toBe(true);
   });
 
-  it("新一代与新分档零登记上架：默认模型在首，其余版本降序，同版本内裸别名在前；展示名按后缀分词", async () => {
+  it("只列已登记牌价的模型：默认模型在首，其余版本降序，同版本按字母序；展示名按后缀分词", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ data: [
         { id: "gpt-6-astra" }, { id: "gpt-6-astra-2026-09-10" }, { id: "gpt-6" },
         { id: "gpt-6.1-nova" }, { id: "gpt-5.6-sol" }, { id: "gpt-5.5-pro" },
-        { id: "gpt-6-chat-latest" },
+        { id: "gpt-6-chat-latest" }, { id: "gpt-6.3-astra" }, { id: "gpt-6.3-astra-healthcare" }, { id: "gpt-6-sol" },
       ] }),
     }));
     const list = await fetchChatModels(ctx, 3500);
     expect(openaiIds(list)).toEqual([
-      "gpt-5.6-luna", "gpt-6.1-nova", "gpt-6", "gpt-6-astra", "gpt-6-chat-latest", "gpt-5.6-sol",
+      "gpt-5.6-luna", "gpt-6.3-astra", "gpt-6.3-astra-healthcare", "gpt-6-astra", "gpt-6-sol", "gpt-5.6-sol",
     ]);
     expect(list.find((m) => m.id === "gpt-6-astra")!.name).toBe("GPT-6 Astra");
-    expect(list.find((m) => m.id === "gpt-6")!.name).toBe("GPT-6");
-    expect(list.find((m) => m.id === "gpt-6-chat-latest")!.name).toBe("GPT-6 Chat Latest");
-    expect(list.find((m) => m.id === "gpt-6.1-nova")!.name).toBe("GPT-6.1 Nova");
+    expect(list.find((m) => m.id === "gpt-6.3-astra-healthcare")!.name).toBe("GPT-6.3 Astra Healthcare");
     expect(list.find((m) => m.id === "gpt-6-astra")!.minTier).toBe("pro");
   });
 
@@ -154,29 +155,18 @@ describe("fetchChatModels", () => {
     expect(openaiIds(list)).toEqual(["gpt-6-luna", "gpt-6.1-sol", "gpt-5.6-luna"]);
   });
 
-  it("未登记牌价的模型进目录时打 [models] unpriced 日志，已登记的不打", async () => {
+  it("未登记牌价的模型不进目录并打 [models] unpriced 日志，已登记的不打", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ data: [{ id: "gpt-6-astra" }, { id: "gpt-6.1-nova" }, { id: "gpt-5.6-sol" }] }),
     }));
-    await fetchChatModels(ctx, 3600);
+    const list = await fetchChatModels(ctx, 3600);
+    expect(openaiIds(list)).toEqual(["gpt-5.6-luna", "gpt-6-astra", "gpt-5.6-sol"]);
     const msgs = err.mock.calls.map((c) => String(c[0]));
-    expect(msgs).toContain("[models] unpriced model offered: gpt-6.1-nova");
-    expect(msgs.some((m) => m.includes("gpt-6-astra") || m.includes("gpt-5.6-sol"))).toBe(false);
+    expect(msgs).toContain("[models] unpriced model withheld: gpt-6.1-nova");
+    expect(msgs.some((m) => m.includes("unpriced") && (m.includes("gpt-6-astra") || m.includes("gpt-5.6-sol")))).toBe(false);
     err.mockRestore();
-  });
-
-  it("裸别名与分档同现时不去重（两者都展示）", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ data: [
-        { id: "gpt-5.4" }, { id: "gpt-5.6" }, { id: "gpt-5.6-sol" },
-      ] }),
-    }));
-    const list = await fetchChatModels(ctx, 4000);
-    expect(openaiIds(list)).toEqual(["gpt-5.6-luna", "gpt-5.6", "gpt-5.6-sol"]);
-    expect(list.find((m) => m.id === "gpt-5.6")!.name).toBe("GPT-5.6");
   });
 
   it("OpenAI 失败 → OpenAI 段降级仅 FREE_MODELS，DeepSeek 段不受牵连", async () => {
@@ -250,7 +240,7 @@ describe("fetchChatModels", () => {
 
   it("漂移日志：我方登记（牌价 / 别名目标）而厂商已不再列出的模型打 missing upstream", async () => {
     const err = vi.spyOn(console, "error").mockImplementation(() => {});
-    vi.stubGlobal("fetch", stubModels({ [OPENAI]: ["gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"], [DEEPSEEK]: ["deepseek-v4-pro"] }));
+    vi.stubGlobal("fetch", stubModels({ [OPENAI]: Object.keys(PROVIDERS.openai.prices), [DEEPSEEK]: ["deepseek-v4-pro"] }));
     await fetchChatModels(BOTH_KEYS, 12_000_000);
     const msgs = err.mock.calls.map((c) => String(c[0]));
     expect(msgs).toContain("[models] deepseek registered model missing upstream: deepseek-flash");
@@ -302,8 +292,8 @@ describe("resolveModel · DeepSeek（动态目录 + 别名）", () => {
     expect(resolveModel(ALL, "pro", "deepseek-v4-flash-vision-exp")).toBe("deepseek-flash");
     expect(resolveModel(ALL, "user", "deepseek-v4-flash")).toBe(DEFAULT_MODEL);
   });
-  it("形状合法的新型号零登记上架；旧名 chat/reasoner、实验型、无人认领的 id 降级默认", () => {
-    expect(resolveModel(ALL, "pro", "deepseek-v5-pro")).toBe("deepseek-v5-pro");
+  it("没登记牌价的新型号、旧名 chat/reasoner、实验型、无人认领的 id 降级默认", () => {
+    expect(resolveModel(ALL, "pro", "deepseek-v5-pro")).toBe(DEFAULT_MODEL);
     expect(resolveModel(ALL, "pro", "deepseek-chat")).toBe(DEFAULT_MODEL);
     expect(resolveModel(ALL, "pro", "deepseek-reasoner")).toBe(DEFAULT_MODEL);
     expect(resolveModel(ALL, "pro", "deepseek-vl-exp")).toBe(DEFAULT_MODEL);

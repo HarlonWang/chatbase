@@ -12,7 +12,7 @@ The client half is [chatbase-kmp](https://github.com/HarlonWang/chatbase-kmp), a
 ## What you get
 
 - **Four endpoints, one mount.** `POST /api/chat` (SSE or JSON), `GET /api/chat/models`, `POST /api/chat/transcribe`, `GET /api/quota`, plus generated-image serving.
-- **Multi-provider with one request shape.** Provider quirks live in one registry file; the catalog is pulled from each provider's `/models` and filtered by admission rules, so new models show up without a deploy.
+- **Multi-provider with one request shape.** Provider quirks live in one registry file; the catalog is pulled from each provider's `/models` and filtered by admission rules. A model is offered only once its price is registered, because a model without a price cannot be costed; unregistered ones are logged as `[models] unpriced model withheld`.
 - **A ledger, not a counter.** Daily grants per tier, atomic pre-charge, settlement with true cost in micro-dollars, refunds on failure, a global dollar circuit breaker, and a cron that reclaims orphaned charges. `balance` is a cache; the truth is always Σgrants − Σevents.
 - **Hosted tools.** Web search and image generation ride on the main model as tools, priced per call, gated by tier.
 - **Nothing about users.** Identity comes from your `resolveTier`; Pro is whatever you say it is.
@@ -77,7 +77,7 @@ Hono hosts use `app.route("/", chat.app)` instead of `chat.fetch`.
 | `kv` | no | Reads `chat_images` and `chat_voice` keys for runtime limits |
 | `images` | no | R2 bucket; without it image generation is refused |
 | `providers` | yes | Enabled providers and keys; `openai.relay` adds a fallback for region-blocked requests. Voice transcription and image generation are OpenAI-only |
-| `models.free` | no | Models open to anonymous and signed-in free users; the first is the default. Must belong to enabled providers. Defaults to the built-in free models of enabled providers (OpenAI only today); if that is empty, or a listed model's provider has no key, context resolution throws on the first request. A DeepSeek- or Zhipu-only host must set it |
+| `models.free` | no | Models open to anonymous and signed-in free users; the first is the default. Each must belong to an enabled provider and have a registered price. Defaults to the built-in free models of enabled providers (OpenAI only today); if that is empty, or a listed model has no registered price or its provider has no key, context resolution throws on the first request. A DeepSeek- or Zhipu-only host must set it |
 | `resolveTier` | yes | `(request) => { tier: "anonymous" } \| { tier: "user" \| "pro", userSub } \| { authInvalid: true }` |
 | `prompt.brand` | yes | Product name in the system prompt |
 | `prompt.system` | no | Replace the whole system prompt |

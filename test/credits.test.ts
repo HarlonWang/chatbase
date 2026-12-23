@@ -234,29 +234,43 @@ describe("recordEvent", () => {
 
 describe("computeTrueCostMicros", () => {
   // 官方牌价（developers.openai.com/api/docs/pricing，短上下文标准档，$/1M tokens）：
-  // gpt-5.4 = 2.50/15；gpt-5.6-sol = 5/30；terra = 2.50/15；luna = 1/6
+  // gpt-5.4 = 2.50/15；gpt-5.6-sol = 5/30；terra = 2/12；luna = 0.20/1.20
   it("默认模型 gpt-5.4 按官方牌价（此前 default 档低估约 2 倍，熔断偏晚）", () => {
     // 1000 in × $2.50/M = 2500μ$；500 out × $15/M = 7500μ$
     expect(computeTrueCostMicros("gpt-5.4", 1000, 500)).toBe(10000);
   });
 
   it("GPT-5.6 三档各按各价", () => {
-    expect(computeTrueCostMicros("gpt-5.6-sol", 1000, 500)).toBe(14000);
+    expect(computeTrueCostMicros("gpt-5.6-sol", 1000, 500)).toBe(20000);
     expect(computeTrueCostMicros("gpt-5.6-terra", 1000, 500)).toBe(8000);
     expect(computeTrueCostMicros("gpt-5.6-luna", 1000, 500)).toBe(800);
   });
 
-  it("gpt-5.5 仍是最贵档（sol 促销价已低于它）", () => {
-    expect(computeTrueCostMicros("gpt-5.5", 1000, 500)).toBe(20000);
-    expect(computeTrueCostMicros("gpt-5.5", 1000, 500))
-      .toBeGreaterThan(computeTrueCostMicros("gpt-5.6-sol", 1000, 500));
+  it("6.1～6.3 按官方牌价，不落兜底价；healthcare 变体与基础款同价", () => {
+    expect(computeTrueCostMicros("gpt-6.3-astra", 1000, 500)).toBe(28000);  // 8 / 40
+    expect(computeTrueCostMicros("gpt-6.2-astra", 1000, 500)).toBe(28000);
+    expect(computeTrueCostMicros("gpt-6.2-sol", 1000, 500)).toBe(7000);     // 2 / 10
+    expect(computeTrueCostMicros("gpt-6.1-terra", 1000, 500)).toBe(3500);   // 1 / 5
+    for (const id of ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-luna"]) {
+      expect(computeTrueCostMicros(`${id}-healthcare`, 1000, 500, 0, 300, 0, 200))
+        .toBe(computeTrueCostMicros(id, 1000, 500, 0, 300, 0, 200));
+    }
+  });
+
+  it("写入缓存的 token 按 1.25 倍 input 计；未登记写入价的厂商不加价", () => {
+    // 官方文档口径：input_tokens 含命中与写入。12000 in = 1000 普通 + 4000 命中 + 7000 写入
+    // sol 6.2：(1000×2 + 4000×0.1 + 7000×2.5) = 19900
+    expect(computeTrueCostMicros("gpt-6.2-sol", 12000, 0, 0, 4000, 0, 7000)).toBe(19900);
+    expect(computeTrueCostMicros("deepseek-flash", 1000, 0, 0, 0, 0, 1000)).toBe(300);
+    // 命中 + 写入超过 tokensIn 时钳住，普通 input 不会变负
+    expect(computeTrueCostMicros("gpt-6.2-sol", 1000, 0, 0, 800, 0, 999)).toBe(Math.ceil(800 * 0.1 + 200 * 2.5));
   });
 
   it("gpt-6-astra 按官方牌价（$10 / $50）", () => {
     expect(computeTrueCostMicros("gpt-6-astra", 1000, 500)).toBe(35000);
   });
 
-  it("未知模型 → default 远高于在售旗舰（新模型自动上架，未补牌价时宁可早熔断）", () => {
+  it("未知模型 → default 远高于在售旗舰（没登记的模型不提供，这里只兜直接拿未知 id 计价的调用方）", () => {
     // 1000 × $30/M + 500 × $150/M = 30000 + 75000
     expect(computeTrueCostMicros("gpt-9-unknown", 1000, 500)).toBe(105000);
     expect(computeTrueCostMicros("gpt-9-unknown", 1000, 500))
@@ -270,8 +284,10 @@ describe("computeTrueCostMicros", () => {
     expect(computeTrueCostMicros("deepseek-flash", 1000, 500)).toBe(900);
     // 旧名经别名同价，不会落到 default 高估
     expect(computeTrueCostMicros("deepseek-v4-flash", 1000, 500)).toBe(900);
-    // OpenAI 未登记缓存价：cached 不改变成本
-    expect(computeTrueCostMicros("gpt-5.6-luna", 1000, 500, 0, 800)).toBe(800);
+    // luna 缓存价 $0.02：200×0.2 + 800×0.02 + 500×1.2 = 656
+    expect(computeTrueCostMicros("gpt-5.6-luna", 1000, 500, 0, 800)).toBe(656);
+    // 未登记缓存价：cached 不改变成本
+    expect(computeTrueCostMicros("gpt-5.4", 1000, 500, 0, 800)).toBe(10000);
     // cached 超过 tokensIn 时钳到 tokensIn，不出现负数
     expect(computeTrueCostMicros("deepseek-flash", 100, 0, 0, 999)).toBe(1);
   });

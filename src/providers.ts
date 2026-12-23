@@ -6,7 +6,8 @@
 //   catalog    owns / admit / displayName / free / defaultTier —— 模型的存在性从厂商 /models 拉，
 //              这里只写「哪些可提供、怎么展示、默认什么档」的策略；不写模型列表
 //   aliases    厂商改名后的旧 id → 新 id，请求进来先换名再准入、计价、记账
-//   prices     牌价（微美元 / 1M tokens），厂商 API 不给价，只能人工登记；overrides 是按 id 的能力 / 档位例外
+//   prices     牌价（微美元 / 1M tokens），厂商 API 不给价，只能人工登记；没登记的模型不提供（models.ts 的 isOfferable）。
+//              overrides 是按 id 的能力 / 档位例外
 // requestDefaults 是唯一允许的「按厂商改请求体」入口，由 callChat 最后展开进请求体：只追加字段，
 // 例外是 store——callChat 固定发 true，不想让厂商留存对话的在这里覆盖成 false。
 
@@ -21,7 +22,10 @@ export interface ModelCaps {
 export interface ModelPrice {
   inPerM: number;
   outPerM: number;
+  /** 缓存命中的 input 价，缺省按 inPerM */
   cachedInPerM?: number;
+  /** 写入缓存的 input 价，缺省按 inPerM（多数厂商写入不加价） */
+  cacheWriteInPerM?: number;
 }
 
 export interface Provider {
@@ -63,6 +67,14 @@ export function parseGptModel(id: unknown): { major: number; minor: number; suff
   return { major: Number(m[1]), minor: m[2] != null ? Number(m[2]) : 0, suffix: m[3] || null };
 }
 
+/** OpenAI 牌价，参数为美元 / 1M tokens。5.6 起写缓存按 input 的 1.25 倍收费（默认 30 分钟档，我们不用 12 小时档） */
+const usd = (input: number, cached: number, output: number): ModelPrice => ({
+  inPerM: Math.round(input * 1_000_000),
+  cachedInPerM: Math.round(cached * 1_000_000),
+  cacheWriteInPerM: Math.round(input * 1_250_000),
+  outPerM: Math.round(output * 1_000_000),
+});
+
 const capitalize = (w: string) => w[0].toUpperCase() + w.slice(1);
 
 export const PROVIDERS: Record<ProviderId, Provider> = {
@@ -84,8 +96,7 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     requestDefaults: {},
     catalog: {
       owns: (id) => typeof id === "string" && id.startsWith("gpt-"),
-      // 准入只看版本不看后缀：5.6 起改为分档命名（sol/terra/luna/astra），新型号/新分档/新一代无需登记即上架；
-      // 成本由牌价兜底，不靠名字挡
+      // 形状只看版本不看后缀：5.6 起改为分档命名（sol/terra/luna/astra）；是否上架再由牌价登记决定
       admit(id) {
         const p = parseGptModel(id);
         if (p == null) return false;
@@ -103,15 +114,28 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     },
     aliases: {},
     overrides: {},
-    // 取 developers.openai.com/api/docs/pricing 短上下文标准档
+    // 取 developers.openai.com/api/docs/pricing 短上下文标准档（2026-12-23 核对）：usd(输入, 缓存命中, 输出)。
+    // healthcare 变体官方单列、与基础款同价
     prices: {
-      "gpt-6-astra":   { inPerM: 10_000_000, outPerM: 50_000_000 },
-      "gpt-6-sol":     { inPerM: 2_000_000,  outPerM: 10_000_000 },
-      "gpt-6-luna":    { inPerM: 100_000,    outPerM: 500_000 },
-      // sol 现价是促销价，官方承诺至少延续到 2026-11-21，之后可能回涨——届时不改这里会静默低估
-      "gpt-5.6-sol":   { inPerM: 4_000_000, outPerM: 20_000_000 },
-      "gpt-5.6-terra": { inPerM: 2_000_000, outPerM: 12_000_000 },
-      "gpt-5.6-luna":  { inPerM: 200_000,   outPerM: 1_200_000 },
+      "gpt-6.3-astra":            usd(8, 0.4, 40),
+      "gpt-6.3-astra-healthcare": usd(8, 0.4, 40),
+      "gpt-6.2-astra":            usd(8, 0.4, 40),
+      "gpt-6.2-astra-healthcare": usd(8, 0.4, 40),
+      "gpt-6.2-sol":              usd(2, 0.1, 10),
+      "gpt-6.2-sol-healthcare":   usd(2, 0.1, 10),
+      "gpt-6.1-sol":              usd(2, 0.1, 10),
+      "gpt-6.1-sol-healthcare":   usd(2, 0.1, 10),
+      "gpt-6.1-terra":            usd(1, 0.05, 5),
+      "gpt-6.1-terra-healthcare": usd(1, 0.05, 5),
+      "gpt-6-astra":              usd(10, 1, 50),
+      "gpt-6-astra-healthcare":   usd(10, 1, 50),
+      "gpt-6-sol":                usd(2, 0.2, 10),
+      "gpt-6-luna":               usd(0.1, 0.01, 0.5),
+      "gpt-6-luna-healthcare":    usd(0.1, 0.01, 0.5),
+      "gpt-5.6-sol":              usd(5, 0.5, 30),
+      "gpt-5.6-terra":            usd(2, 0.2, 12),
+      "gpt-5.6-luna":             usd(0.2, 0.02, 1.2),
+      // 已不提供，留价供历史口径与直调 callChat 的宿主使用
       "gpt-5.5":       { inPerM: 5_000_000, outPerM: 30_000_000 },
       "gpt-5.4":       { inPerM: 2_500_000, outPerM: 15_000_000 },
     },
@@ -175,8 +199,9 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     },
     aliases: {},
     overrides: { "glm-5.3-flash": { caps: { images: true } } }, // 原生多模态，实测看图正确
-    // 取 bigmodel.cn/pricing 标准价（Flash 的限时五折不记），人民币按 7.0 换算成微美元，略高估
+    // 取 docs.bigmodel.cn/cn/guide/start/pricing 标准价（Flash 的限时五折不记），人民币按 7.0 换算成微美元，略高估
     prices: {
+      "glm-5.4":       { inPerM: 1_143_000, cachedInPerM: 286_000, outPerM: 4_000_000 },
       "glm-5.3":       { inPerM: 1_143_000, cachedInPerM: 286_000, outPerM: 4_000_000 },
       "glm-5.3-flash": { inPerM: 114_000,   cachedInPerM: 33_000,  outPerM: 400_000 },
     },
@@ -243,7 +268,7 @@ export function priceOf(modelId: string): ModelPrice | undefined {
   return providerOwning(model)?.prices[model];
 }
 
-/** 该模型是否有登记牌价（无则按保守 default 计成本） */
+/** 该模型是否有登记牌价（没有就不提供） */
 export function hasModelPrice(modelId: string): boolean {
   return priceOf(modelId) != null;
 }

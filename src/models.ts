@@ -23,6 +23,12 @@ export interface ModelScope extends ProviderContext {
   freeModels: string[];
 }
 
+/**
+ * 能否提供：形状过厂商准入，且已登记牌价。没有牌价就算不出成本——2026-12 有 6.1～6.3 未登记却自动上架，
+ * 按兜底价记账高出约 4 倍，误触发过全局熔断。所以新模型要先登记牌价再上架，漏登记时 logDrift 会报。
+ */
+const isOfferable = (p: Provider, id: string): boolean => p.catalog.admit(id) && hasModelPrice(id);
+
 const enabled = (providers: ProviderContext["providers"], p: Provider) => !!providers[p.id]?.apiKey;
 
 /**
@@ -33,7 +39,7 @@ export function resolveFreeModels(providers: ProviderContext["providers"], free?
   const list = (free ?? PROVIDER_LIST.filter((p) => enabled(providers, p)).flatMap((p) => p.catalog.free)).map(canonicalModel);
   for (const id of list) {
     const p = providerOwning(id);
-    if (p == null || !p.catalog.admit(id)) throw new Error(`[chatbase] models.free: ${id} is not an offered model`);
+    if (p == null || !isOfferable(p, id)) throw new Error(`[chatbase] models.free: ${id} is not an offered model`);
     if (!enabled(providers, p)) throw new Error(`[chatbase] models.free: ${id} needs ${p.id} credentials in providers`);
   }
   if (list.length === 0) {
@@ -45,11 +51,11 @@ export function resolveFreeModels(providers: ProviderContext["providers"], free?
 /** 默认模型 = 免费白名单首个 */
 export const defaultModel = (scope: ModelScope): string => scope.freeModels[0];
 
-/** 是否为「可提供」的模型：有厂商认领、该厂商已启用、且过该厂商的准入规则（别名先换成正式 id） */
+/** 是否为「可提供」的模型：有厂商认领、该厂商已启用、过该厂商的准入规则且已登记牌价（别名先换成正式 id） */
 export function isOfferedModel(scope: ProviderContext, id: string): boolean {
   const model = canonicalModel(id);
   const p = providerOwning(model);
-  return p != null && enabled(scope.providers, p) && p.catalog.admit(model);
+  return p != null && enabled(scope.providers, p) && isOfferable(p, model);
 }
 
 const tierAllows = (tier: Tier, minTier: Tier) => minTier === "user" || tier === "pro";
@@ -110,9 +116,9 @@ async function fetchProviderModels(ctx: ModelScope, p: Provider): Promise<{ ids:
     const upstream = new Set<string>(
       (data?.data ?? data?.models ?? []).map((m: any) => m?.id ?? m?.slug).filter((id: unknown) => typeof id === "string"),
     );
-    const fetched = [...upstream].filter((id) => p.catalog.admit(id) && !Object.hasOwn(p.aliases, id));
-    const ids = [...new Set([...free, ...fetched])];
-    logDrift(p, upstream, fetched);
+    const admitted = [...upstream].filter((id) => p.catalog.admit(id) && !Object.hasOwn(p.aliases, id));
+    const ids = [...new Set([...free, ...admitted.filter(hasModelPrice)])];
+    logDrift(p, upstream, admitted);
     lastGood[p.id] = ids;
     return { ids, ok: true };
   } catch (e: any) {
@@ -122,11 +128,11 @@ async function fetchProviderModels(ctx: ModelScope, p: Provider): Promise<{ ids:
 }
 
 // 厂商目录与我方登记的两向漂移，固定前缀便于日志搜索：
-//   unpriced —— 厂商新上、我方未登记牌价的模型正按 default 保守价在跑，熔断会偏早，要人补价
+//   unpriced —— 厂商新上、我方未登记牌价的模型，暂不上架，要人补价
 //   missing upstream —— 我方牌价 / 覆盖 / 别名目标里仍引用、厂商已不再列出的模型（改名或退役）
-function logDrift(p: Provider, upstream: Set<string>, offered: string[]): void {
-  for (const id of offered) {
-    if (!hasModelPrice(id)) console.error(`[models] unpriced model offered: ${id}`);
+function logDrift(p: Provider, upstream: Set<string>, admitted: string[]): void {
+  for (const id of admitted) {
+    if (!hasModelPrice(id)) console.error(`[models] unpriced model withheld: ${id}`);
   }
   const registered = new Set([...Object.keys(p.prices), ...Object.keys(p.overrides), ...Object.values(p.aliases)]);
   for (const id of registered) {
