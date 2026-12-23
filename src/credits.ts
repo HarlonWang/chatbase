@@ -1,8 +1,10 @@
 // 计费「账本 + 授予」双层模型。balance 是缓存列，真相 = Σcredit_grants − Σusage_events；本模块是唯一写入方。
+// Pro 月度额度（allowance.ts）共用同一套预扣 / 结算 / 回收：allowances.used_micros 也只由本模块写。
 
 import type { ChatContext, Tier } from "./config.js";
 import { priceOf, providerOf, type ModelPrice } from "./providers.js";
 import type { Usage } from "./usage.js";
+import { ensureAllowance, usesAllowance } from "./allowance.js";
 
 // 模型牌价登记在 providers.ts 各厂商的 prices 段（微美元 / 1M tokens）。
 // 没登记牌价的模型不提供，正常流量走不到 DEFAULT_PRICE；它只兜「直接拿未知 id 来计价」的调用方，取远高于在售旗舰的价，宁可高估
@@ -31,8 +33,14 @@ export type UsageStatus = "pending" | "ok" | "aborted";
 
 /** runBillingGate 返回：放行带 identity / credits / eventId，拦截带 error / resetAt */
 export type BillingGate =
-  | { error: "quota_global" | "quota_device"; resetAt: string; identity?: undefined; credits?: undefined; eventId?: undefined }
-  | { error?: undefined; resetAt?: undefined; identity: Identity; credits: number; eventId: number | null };
+  | { error: "quota_global" | "quota_device"; scope?: "allowance"; resetAt: string; identity?: undefined; credits?: undefined; eventId?: undefined; allowance?: undefined }
+  | { error?: undefined; scope?: undefined; resetAt?: undefined; identity: Identity; credits: number; eventId: number | null; allowance: AllowanceHold | null };
+
+/** 本次调用在月度额度里占用的部分，结算时按它换成实际成本 */
+export interface AllowanceHold {
+  id: number;
+  reservedMicros: number;
+}
 
 const IDENTITY_COLS = "id, install_id, user_sub, balance, last_grant_day, last_grant_tier";
 
@@ -149,18 +157,22 @@ export interface RecordEventInput {
   status: UsageStatus;
   day: string;
   failReason?: FailReason | null;
+  allowanceId?: number | null;
 }
 
 // 出账明细：审计/对账/成本分析的唯一数据源。failReason 只在 status='aborted' 时有意义，
 // 用于分出「上游报错」与「用户主动断流」。
 export async function recordEvent(
   ctx: ChatContext,
-  { identityId, tier, feature, model, tokensIn, tokensOut, credits, trueCostMicros, status, day, failReason = null }: RecordEventInput,
+  { identityId, tier, feature, model, tokensIn, tokensOut, credits, trueCostMicros, status, day, failReason = null, allowanceId = null }: RecordEventInput,
 ): Promise<void> {
   await ctx.db.prepare(
-    "INSERT INTO usage_events (identity_id, tier, feature, model, tokens_in, tokens_out, credits, true_cost_micros, status, day, fail_reason) " +
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-  ).bind(identityId, tier, feature, model, tokensIn, tokensOut, credits, trueCostMicros, status, day, failReason).run();
+    `INSERT INTO usage_events (identity_id, tier, feature, model, tokens_in, tokens_out, credits, true_cost_micros, status, day, fail_reason${allowanceId == null ? "" : ", allowance_id"}) ` +
+    `VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${allowanceId == null ? "" : ", ?"})`,
+  ).bind(
+    identityId, tier, feature, model, tokensIn, tokensOut, credits, trueCostMicros, status, day, failReason,
+    ...(allowanceId == null ? [] : [allowanceId]),
+  ).run();
 }
 
 // 搜索与生图的按次费都不在 usage 里，按厂商登记单独补计（每次搜索 searchCallMicros、每张图 imageGenerationCallMicros）
@@ -186,6 +198,11 @@ export function computeTrueCostMicros(
     + imageGenerationCalls * provider.imageGenerationCallMicros;
 }
 
+// 月度额度的预扣估算：按一轮中等长度对话（3k 输入 / 1.5k 输出）加一次工具费。
+// 只用来压住并发同时穿过额度线，结算时换成实际成本，估偏不影响账。
+const estimateMicros = (model: string | null | undefined, feature: string): number =>
+  computeTrueCostMicros(model, 3000, 1500, feature === "chat_search" ? 1 : 0, 0, feature === "chat_image_generation" ? 1 : 0);
+
 // 当前 UTC 日（'YYYY-MM-DD'）
 const utcToday = (): string => new Date().toISOString().slice(0, 10);
 
@@ -201,6 +218,8 @@ export interface BillingGateInput {
   userSub?: string | null;
   tier: Tier;
   feature: string;
+  /** 实际使用的模型；启用月度额度时据此判断是否计入 */
+  model?: string | null;
   day: string;
   extraCostMicros?: number;
   request?: Request | null;
@@ -211,13 +230,15 @@ export interface BillingGateInput {
 // 放行返回 { identity, credits, eventId }；拦截返回 { error: 'quota_global'|'quota_device', resetAt }。
 // 预扣与留痕在同一个 D1 batch，第二条用 `WHERE changes() > 0` 绑定第一条的结果——扣款失败则
 // 整体无副作用；分两次写会留下「钱扣了却无任何记录」的窗口。
+// 启用月度额度后，计入额度的 Pro 调用只扣月度额度、不占每日余额；只记不拦阶段则照旧扣每日余额，
+// 月度用量跟在同一 batch 里记，不参与放行判断。
 export async function runBillingGate(
   ctx: ChatContext,
-  { installId, userSub, tier, feature, day, extraCostMicros = 0, request = null, waitUntil = null }: BillingGateInput,
+  { installId, userSub, tier, feature, model = null, day, extraCostMicros = 0, request = null, waitUntil = null }: BillingGateInput,
 ): Promise<BillingGate> {
   // 拦截理由只有服务端知道，回调给宿主做埋点；quota_global 逐请求打点、
   // 有意不去重/采样——量级可忽略，原始事件保留完整时间分辨率。宿主抛错不能影响计费闸
-  const blocked = (reason: "quota_global" | "quota_device") => {
+  const blocked = (reason: "quota_global" | "quota_device" | "allowance") => {
     try {
       ctx.onBlocked?.({ reason, tier, feature, installId, userSub: userSub ?? null, request, waitUntil });
     } catch (e) {
@@ -225,21 +246,38 @@ export async function runBillingGate(
     }
   };
 
-  if (await checkGlobalBudget(ctx, tier, day, extraCostMicros)) {
+  const metered = usesAllowance(ctx, { tier, feature, model });
+  if (await checkGlobalBudget(ctx, tier, day, extraCostMicros, metered)) {
     blocked("quota_global");
     return { error: "quota_global", resetAt: nextGrantAtUTC(day) };
   }
   let identity = await resolveIdentity(ctx, { installId, userSub });
-  identity = await ensureDailyGrant(ctx, identity, tier, day);
-  const credits = ctx.credits.rateCard[feature] ?? 1;
+  const config = metered ? ctx.credits.allowance! : null;
+  const enforced = config?.enforce === true;
+  const allowance = config ? await ensureAllowance(ctx, identity.id, config) : null;
+  const hold: AllowanceHold | null = allowance ? { id: allowance.id, reservedMicros: estimateMicros(model, feature) } : null;
+  if (!enforced) identity = await ensureDailyGrant(ctx, identity, tier, day);
+  const credits = enforced ? 0 : ctx.credits.rateCard[feature] ?? 1;
 
-  const [charged, logged] = await ctx.db.batch([
-    ctx.db.prepare("UPDATE identities SET balance = balance - ? WHERE id = ? AND balance >= ?")
-      .bind(credits, identity.id, credits),
-    ctx.db.prepare(
+  // 月度额度只看「还没用完」就放行、整额预扣：允许最后一次小幅超出，不在回答中途截断
+  const charge = hold && enforced
+    ? ctx.db.prepare("UPDATE allowances SET used_micros = used_micros + ? WHERE id = ? AND used_micros < granted_micros")
+      .bind(hold.reservedMicros, hold.id)
+    : ctx.db.prepare("UPDATE identities SET balance = balance - ? WHERE id = ? AND balance >= ?")
+      .bind(credits, identity.id, credits);
+  const pending = hold
+    ? ctx.db.prepare(
+      "INSERT INTO usage_events (identity_id, tier, feature, credits, status, day, allowance_id, reserved_micros) " +
+      "SELECT ?, ?, ?, ?, 'pending', ?, ?, ? WHERE changes() > 0",
+    ).bind(identity.id, tier, feature, credits, day, hold.id, hold.reservedMicros)
+    : ctx.db.prepare(
       "INSERT INTO usage_events (identity_id, tier, feature, credits, status, day) " +
       "SELECT ?, ?, ?, ?, 'pending', ? WHERE changes() > 0",
-    ).bind(identity.id, tier, feature, credits, day),
+    ).bind(identity.id, tier, feature, credits, day);
+  const [charged, logged] = await ctx.db.batch([
+    charge,
+    pending,
+    ...(hold && !enforced ? [adjustAllowance(ctx, hold.id, hold.reservedMicros)] : []),
   ]);
   const chargedChanges = charged.meta?.changes ?? 0;
   const loggedChanges = logged.meta?.changes ?? 0;
@@ -251,6 +289,10 @@ export async function runBillingGate(
     if (loggedChanges > 0) {
       console.error("[billing] pending row created without a charge", { identityId: identity.id, feature });
     }
+    if (allowance && enforced) {
+      blocked("allowance");
+      return { error: "quota_device", scope: "allowance", resetAt: allowance.period_end };
+    }
     blocked("quota_device");
     return { error: "quota_device", resetAt: nextGrantAtUTC(day) };
   }
@@ -258,10 +300,15 @@ export async function runBillingGate(
     console.error("[billing] pending row missing after successful charge", { identityId: identity.id, feature });
     // 不能把 last_row_id 当 eventId——未插入时它是此前任意一次 INSERT 的 rowid，
     // 拿去 UPDATE 会改到别人的行；回落 null 走 recordEvent 旧路径至少能留痕
-    return { identity, credits, eventId: null };
+    // 只记不拦时月度预扣跟在留痕之后，留痕没写成它也没生效
+    return { identity, credits, eventId: null, allowance: enforced ? hold : null };
   }
-  return { identity, credits, eventId: logged.meta.last_row_id };
+  return { identity, credits, eventId: logged.meta.last_row_id, allowance: hold };
 }
+
+// 调整月度已用量，绑在同 batch 上一条语句生效之后。退回按行 id，没有「仅限当日」一说：跨期也只会退回原来那一期
+const adjustAllowance = (ctx: ChatContext, id: number, deltaMicros: number): D1PreparedStatement =>
+  ctx.db.prepare("UPDATE allowances SET used_micros = used_micros + ? WHERE id = ? AND changes() > 0").bind(deltaMicros, id);
 
 export interface SettleUsageInput {
   identity: Pick<Identity, "id">;
@@ -275,6 +322,7 @@ export interface SettleUsageInput {
   eventId?: number | null;
   failReason?: FailReason | null;
   costMicros?: number | null;
+  allowance?: AllowanceHold | null;
 }
 
 // 结算：把 pending 行推向终态（成功 → ok 回填成本；失败 → aborted + 退还预扣）。
@@ -285,7 +333,7 @@ export interface SettleUsageInput {
 // costMicros：按非 token 口径计价的 feature（转写按时长）由调用方算好传入，缺省按 token 牌价
 export async function settleUsage(
   ctx: ChatContext,
-  { identity, tier, feature, model, credits, usage, ok, day, eventId = null, failReason = null, costMicros = null }: SettleUsageInput,
+  { identity, tier, feature, model, credits, usage, ok, day, eventId = null, failReason = null, costMicros = null, allowance = null }: SettleUsageInput,
 ): Promise<void> {
   const tokensIn = usage?.prompt_tokens ?? 0;
   const tokensOut = usage?.completion_tokens ?? 0;
@@ -296,13 +344,18 @@ export async function settleUsage(
   // 失败没给原因统一记 unknown 而非 NULL——NULL 已被历史行占用为「无从得知」
   const reason = ok ? null : (failReason ?? "unknown");
   // 开了生图但模型判断不必出图：只按普通 chat 计，多预扣的部分退还
-  const settledCredits = (ok && feature === "chat_image_generation" && imageGenerationCalls === 0) ? ctx.credits.rateCard.chat : credits;
+  const settledCredits = (ok && feature === "chat_image_generation" && imageGenerationCalls === 0) ? Math.min(credits, ctx.credits.rateCard.chat) : credits;
+  // 月度额度：预扣换成实际成本，失败则整笔退回
+  const allowanceDelta = allowance ? (ok ? trueCost : 0) - allowance.reservedMicros : 0;
 
   if (eventId == null) {
     // 与 pending 路径同口径：跨 UTC 日不退款（口径必须一致，防日后复用踩坑）
     if (day === utcToday()) {
       if (!ok) await refundCredits(ctx, identity.id, credits);
       else if (settledCredits < credits) await refundCredits(ctx, identity.id, credits - settledCredits);
+    }
+    if (allowance) {
+      await ctx.db.prepare("UPDATE allowances SET used_micros = used_micros + ? WHERE id = ?").bind(allowanceDelta, allowance.id).run();
     }
     await recordEvent(ctx, {
       identityId: identity.id,
@@ -316,6 +369,7 @@ export async function settleUsage(
       status: ok ? "ok" : "aborted",
       day,
       failReason: reason,
+      allowanceId: allowance?.id,
     });
     return;
   }
@@ -333,6 +387,7 @@ export async function settleUsage(
         "UPDATE identities SET balance = balance + ? WHERE id = ? AND changes() > 0",
       ).bind(credits - settledCredits, identity.id));
     }
+    if (allowance) stmts.push(adjustAllowance(ctx, allowance.id, allowanceDelta));
     const [settled] = await ctx.db.batch(stmts);
     // 认领落败 = 回收 cron 已判死（阈值太窄）：请求实际成功但成本再也写不进账本，必须告警
     if ((settled.meta?.changes ?? 0) === 0) {
@@ -357,6 +412,7 @@ export async function settleUsage(
       "UPDATE identities SET balance = balance + ? WHERE id = ? AND changes() > 0",
     ).bind(credits, identity.id));
   }
+  if (allowance) stmts.push(adjustAllowance(ctx, allowance.id, allowanceDelta));
   await ctx.db.batch(stmts);
 }
 
@@ -377,6 +433,8 @@ interface PendingRow {
   credits: number;
   day: string;
   created_at: string;
+  allowance_id: number | null;
+  reserved_micros: number;
 }
 
 export interface ReclaimResult {
@@ -386,7 +444,7 @@ export interface ReclaimResult {
 }
 
 // 回收孤儿 pending——pending 状态机的唯一兜底出口：进程死在预扣与结算之间时那行永远停在 pending。
-// 顺序纪律与 settleUsage 一致：先条件更新认领，changes>0 才退款；退款仅限当日。
+// 顺序纪律与 settleUsage 一致：先条件更新认领，changes>0 才退款；每日余额的退款仅限当日，月度额度总是退回原期。
 export async function reclaimOrphanedPending(ctx: ChatContext, { limit = 200 }: { limit?: number } = {}): Promise<ReclaimResult> {
   // 只捞**真正超时**的行——长寿 feature 的 pending 会把 5 分钟就该回收的 chat 孤儿挤出 LIMIT 窗口。
   // 阈值从 PENDING_TIMEOUT_MS 生成避免漂移；feature 名是内部常量，无注入面。
@@ -399,7 +457,7 @@ export async function reclaimOrphanedPending(ctx: ChatContext, { limit = 200 }: 
   ].join(" OR ");
 
   const { results } = await ctx.db.prepare(
-    "SELECT id, identity_id, feature, credits, day, created_at FROM usage_events " +
+    "SELECT id, identity_id, feature, credits, day, created_at, allowance_id, reserved_micros FROM usage_events " +
     `WHERE status = 'pending' AND (${overdue}) ORDER BY created_at LIMIT ?`,
   ).bind(limit).all<PendingRow>();
 
@@ -427,6 +485,7 @@ export async function reclaimOrphanedPending(ctx: ChatContext, { limit = 200 }: 
         "UPDATE identities SET balance = balance + ? WHERE id = ? AND changes() > 0",
       ).bind(row.credits, row.identity_id));
     }
+    if (row.allowance_id != null) stmts.push(adjustAllowance(ctx, row.allowance_id, -row.reserved_micros));
     const [claimed] = await ctx.db.batch(stmts);
     if ((claimed.meta?.changes ?? 0) === 0) continue; // 被 settle 抢先认领，属正常竞争
     reclaimed++;
@@ -436,10 +495,16 @@ export async function reclaimOrphanedPending(ctx: ChatContext, { limit = 200 }: 
   return { scanned: results?.length ?? 0, reclaimed, refunded };
 }
 
-// 全局熔断：池内（匿名 vs 登录）当日真实成本达预算即熔断；只统计 status='ok'——aborted 不计费也不该吃预算
-export async function checkGlobalBudget(ctx: ChatContext, tier: Tier, day: string, extraMicros = 0): Promise<boolean> {
-  const poolFilter = tier === "anonymous" ? "tier = 'anonymous'" : "tier <> 'anonymous'";
-  const budget = tier === "anonymous" ? ctx.credits.globalBudgetMicros.anonymous : ctx.credits.globalBudgetMicros.user;
+// 全局熔断：池内当日真实成本达预算即熔断；只统计 status='ok'——aborted 不计费也不该吃预算。
+// 不配 pro 预算时分两池（匿名 vs 登录），配了则 Pro 单独成池。Pro 池里计入月度额度的调用看全池成本，
+// 包含在订阅内的只看它们自己的成本：高阶用量烧穿预算时默认对话照常，默认对话自己失控时也仍有闸。
+export async function checkGlobalBudget(ctx: ChatContext, tier: Tier, day: string, extraMicros = 0, metered = false): Promise<boolean> {
+  const budgets = ctx.credits.globalBudgetMicros;
+  const [poolFilter, budget] =
+    tier === "anonymous" ? ["tier = 'anonymous'", budgets.anonymous]
+    : budgets.pro == null ? ["tier <> 'anonymous'", budgets.user]
+    : tier === "user" ? ["tier = 'user'", budgets.user]
+    : [metered ? "tier = 'pro'" : "tier = 'pro' AND allowance_id IS NULL", budgets.pro];
   const row = await ctx.db.prepare(
     `SELECT COALESCE(SUM(true_cost_micros), 0) AS total FROM usage_events WHERE day = ? AND status = 'ok' AND ${poolFilter}`,
   ).bind(day).first<{ total: number }>();

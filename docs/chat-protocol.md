@@ -1,7 +1,7 @@
 # AI Chat 线上协议
 
 > **本文是客户端 chat SDK（chatbase-kmp）与本库之间的唯一权威**：服务端实现与本文必须同一个 commit 落地，客户端仓不留副本，只留一行指针。
-> 变更规则见「兼容策略」。**[v2 新增]** 标记的条目随多厂商接入上线，**[v3 新增]** 的随图片生成上线；未标记的即基线行为。
+> 变更规则见「兼容策略」。**[v2 新增]** 标记的条目随多厂商接入上线，**[v3 新增]** 的随图片生成上线，**[v4 新增]** 的随 Pro 月度额度上线；未标记的即基线行为。
 >
 > 版本 **1.0**（2026-09-08 按线上现状整理）。
 
@@ -13,6 +13,7 @@
 | `POST` | `/api/chat` | 可选 Bearer | 对话（流式 SSE 或一次性 JSON） |
 | `POST` | `/api/chat/transcribe` | 可选 Bearer，实际要求 Pro | 语音转写，只吐文本 |
 | `GET` | `/api/chat/generated-images/:key` **[v3 新增]** | 无 | 回吐生成图（见下） |
+| `GET` | `/api/quota` | 可选 Bearer | 额度余量与恢复时间 |
 
 路径前缀 `/api` 是默认挂载点，宿主可通过 `createChat(resolve, { basePath })` 改；域名由各宿主决定。所有端点响应 CORS 头并接受 `OPTIONS` 预检。
 
@@ -62,8 +63,31 @@
 | `models[].provider` **[v2 新增]** | 厂商 id：`openai`、`deepseek`、`zhipu`。客户端按此分组，新厂商会随目录出现，不得硬编码枚举 |
 | `models[].providerName` **[v2 新增]** | 厂商展示名，用于选择器分组标题与出处标注 |
 | `models[].caps` **[v2 新增]** | 该模型的能力：`images` 可附图、`search` 可开联网搜索、`imageGeneration` **[v3 新增]** 可开图片生成。客户端据此隐藏或置灰入口；`images` / `search` 缺省视为 `true`，**`imageGeneration` 缺省视为 `false`**（旧服务端不下发时不得凭空亮入口） |
+| `models[].costLevel` **[v4 新增]** | 消耗等级：`0` 包含在订阅内、不消耗月度额度，`1`～`3` 递增。**仅当服务端已启用月度额度时下发**，缺失即不展示 |
 
 目录为动态内容：新模型可能随时出现或消失。客户端不得硬编码模型 id；持久化的手选 id 若不在目录中，按 `default` 处理。
+
+## `GET /api/quota`
+
+必传 `X-Install-Id`，鉴权同 chat。响应 `200`，不可缓存：
+
+```json
+{
+    "balance": 97,
+    "dailyGrant": 100,
+    "resetAt": "2026-12-24T00:00:00.000Z",
+    "tier": "pro",
+    "allowance": { "granted": 1000, "used": 320, "resetAt": "2027-01-23T07:03:00.000Z" }
+}
+```
+
+| 字段 | 说明 |
+|---|---|
+| `balance` / `dailyGrant` / `resetAt` | 当日余额、每日授予额、下次授予时刻（次日 UTC 零点） |
+| `tier` | 见「档位」 |
+| `allowance` **[v4 新增]** | Pro 月度额度，单位为点，`used` 不超过 `granted`；`resetAt` 是本期结束时刻。**仅 Pro 且服务端已启用时出现**，客户端以字段存在与否决定展示哪种额度：有则只展示月度额度，此时每日余额只是防滥用上限，不应展示 |
+
+启用月度额度后，非默认模型的对话、联网搜索、图片生成按实际成本消耗点数；默认模型的普通对话与语音输入不消耗。
 
 ## `POST /api/chat`
 
@@ -125,7 +149,7 @@
 
 ### 错误响应
 
-非 2xx 一律 JSON：`{"success":false,"error":"<文案>","code":"<错误码>"}`；429 额外带 `tier` 与可选的 `resetAt`（ISO 时间，下次授予额度的时刻）。`error` 文案只用于日志与兜底展示，客户端按 `code` 选文案与处置。
+非 2xx 一律 JSON：`{"success":false,"error":"<文案>","code":"<错误码>"}`；429 额外带 `tier`、可选的 `resetAt`（ISO 时间，额度恢复的时刻）与可选的 `scope` **[v4 新增]**。`error` 文案只用于日志与兜底展示，客户端按 `code` 选文案与处置。
 
 | HTTP | `code` | 含义 | 客户端处置 |
 |---|---|---|---|
@@ -145,6 +169,7 @@
 | 403 | `images_require_login` | 匿名档发图 | 引导登录 |
 | 403 | `image_generation_requires_pro` **[v3 新增]** | 非 Pro 档开生图 | 展示 Pro 门槛说明；正常客户端应在开启前已拦 |
 | 429 | `quota_device` | 个人日额度用尽 | 展示触顶卡片；匿名档引导登录，登录档引导升级 |
+| 429 | `quota_device` + `scope: "allowance"` **[v4 新增]** | Pro 月度额度用尽，`resetAt` 为本期结束时刻 | 展示恢复日期与「用默认模型继续」，由用户点按切换，不自动换模型；不认识 `scope` 的旧客户端按上一行处理 |
 | 429 | `quota_global` | 当日全局预算用尽 | 展示「今日繁忙」，不引导付费 |
 | 502 | `upstream_error` | 上游模型故障 | 可重试 |
 | 502 | `upstream_timeout` | 上游超时 | 可重试 |

@@ -25,8 +25,13 @@ export interface CreditsConfig {
   dailyGrant: Record<Tier, number>;
   /** feature → credits */
   rateCard: Record<string, number>;
-  /** 全局日预算（微美元）。匿名 / 登录分池，user 与 pro 同池 */
-  globalBudgetMicros: { anonymous: number; user: number };
+  /** 全局日预算（微美元）。匿名 / 登录分池；给了 pro 则 Pro 再单独成池，不给则与 user 同池 */
+  globalBudgetMicros: { anonymous: number; user: number; pro?: number };
+  /**
+   * Pro 月度额度，不给 = 不启用。proMicros 为每期额度（微美元牌价，10_000 = 1 点），开期时写入，改动只影响下一期。
+   * enforce 默认 false：只记用量，拦截与对外接口都和未启用时一致；true 才按月度额度拦截并对客户端可见。
+   */
+  allowance?: { proMicros: number; enforce?: boolean };
 }
 
 export interface ModelsConfig {
@@ -60,7 +65,8 @@ export interface PromptConfig {
 }
 
 export interface BlockedEvent {
-  reason: "quota_global" | "quota_device";
+  /** allowance = 月度额度用完（仅 enforce 时出现） */
+  reason: "quota_global" | "quota_device" | "allowance";
   tier: Tier;
   feature: string;
   installId: string;
@@ -136,12 +142,20 @@ export function resolveContext(config: ChatConfig, basePath = "/api"): ChatConte
       dailyGrant: { ...DEFAULT_CREDITS.dailyGrant, ...(config.credits?.dailyGrant ?? {}) },
       rateCard: { ...DEFAULT_CREDITS.rateCard, ...(config.credits?.rateCard ?? {}) },
       globalBudgetMicros: { ...DEFAULT_CREDITS.globalBudgetMicros, ...(config.credits?.globalBudgetMicros ?? {}) },
+      ...(config.credits?.allowance ? { allowance: checkAllowance(config.credits.allowance) } : {}),
     },
     logging: config.logging !== false,
     logRetentionDays: resolveRetentionDays(config.logging),
     onBlocked: config.onBlocked ?? null,
     basePath,
   };
+}
+
+function checkAllowance(allowance: NonNullable<CreditsConfig["allowance"]>): NonNullable<CreditsConfig["allowance"]> {
+  if (!Number.isInteger(allowance.proMicros) || allowance.proMicros < 1) {
+    throw new Error(`[chatbase] credits.allowance.proMicros must be a positive integer, got ${allowance.proMicros}`);
+  }
+  return allowance;
 }
 
 function resolveRetentionDays(logging: ChatConfig["logging"]): number | null {

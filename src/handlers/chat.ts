@@ -34,7 +34,7 @@ async function logUserQuestion(ctx: ChatContext, { installId, day, content, lang
 function makeSettler(ctx: ChatContext, gate: Extract<BillingGate, { error?: undefined }>, tier: ResolvedTierValue, feature: string, model: string, day: string) {
   const settle = (ok: boolean, usage: Usage | null, failReason: string | null = null) => settleUsage(ctx, {
     identity: gate.identity, tier, feature, model,
-    credits: gate.credits, usage, ok, day, eventId: gate.eventId, failReason,
+    credits: gate.credits, usage, ok, day, eventId: gate.eventId, failReason, allowance: gate.allowance,
   });
   return { ok: (usage: Usage | null) => settle(true, usage), fail: (reason: string) => settle(false, null, reason) };
 }
@@ -71,11 +71,11 @@ export async function handleChat(request: Request, ctx: ChatContext, exec?: Pick
 
   // 计费闸（账本模型）：全局美元熔断 → 身份（登录=用户主体）→ 懒授予 → 原子预扣
   const gate = await runBillingGate(ctx, {
-    installId, userSub, tier, feature: policy.feature, day,
+    installId, userSub, tier, feature: policy.feature, model: policy.model, day,
     extraCostMicros: policy.extraCostMicros,
     request, waitUntil,
   });
-  if (gate.error) return quotaExceeded(gate.error, tier, gate.resetAt);
+  if (gate.error) return quotaExceeded(gate.error, tier, gate.resetAt, gate.scope);
   const settle = makeSettler(ctx, gate, tier, policy.feature, policy.model, day);
 
   // 打点供非流式路径退役决策（线上旧客户端仍打 JSON 模式）

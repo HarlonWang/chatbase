@@ -61,9 +61,10 @@ const QUOTA_MESSAGES: Record<string, string> = {
   quota_global: "Service is busy today, please try again tomorrow",
 };
 
-/** 429：比 jsonError 多带 tier（客户端据此选触顶卡片形态）与 resetAt（次日 UTC 零点） */
-export function quotaExceeded(code: string, tier: Tier, resetAt?: string): Response {
-  return jsonError(QUOTA_MESSAGES[code] ?? "Quota exceeded", 429, code, { tier, ...(resetAt ? { resetAt } : {}) });
+/** 429：比 jsonError 多带 tier（客户端据此选触顶卡片形态）、resetAt（额度恢复时刻）与 scope（月度额度用完时为 allowance） */
+export function quotaExceeded(code: string, tier: Tier, resetAt?: string, scope?: "allowance"): Response {
+  const message = scope === "allowance" ? "Monthly allowance used up" : QUOTA_MESSAGES[code] ?? "Quota exceeded";
+  return jsonError(message, 429, code, { tier, ...(resetAt ? { resetAt } : {}), ...(scope ? { scope } : {}) });
 }
 
 export function todayUTC(): string {
