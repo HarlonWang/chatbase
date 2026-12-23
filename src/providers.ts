@@ -99,10 +99,10 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
         const base = (suffix ? id.slice(0, -(suffix.length + 1)) : id).replace(/^gpt/i, "GPT");
         return suffix ? `${base} ${suffix.split("-").map(capitalize).join(" ")}` : base;
       },
-      // 版本升序（免费默认所在的旧一代排前），同版本内裸别名在前、其余按 id 字母序
+      // 版本降序：厂商上新快，升序会把最新的挤到列表末尾。同版本内裸别名在前、其余按 id 字母序
       sort(a, b) {
         const pa = parseGptModel(a)!, pb = parseGptModel(b)!;
-        return pa.major - pb.major || pa.minor - pb.minor
+        return pb.major - pa.major || pb.minor - pa.minor
           || (pa.suffix ? 1 : 0) - (pb.suffix ? 1 : 0)
           || a.localeCompare(b);
       },

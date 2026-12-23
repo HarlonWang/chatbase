@@ -124,7 +124,7 @@ describe("fetchChatModels", () => {
     expect(list.filter((m) => m.provider === "openai").every((m) => m.id === "gpt-5.6-luna" || m.minTier === "pro")).toBe(true);
   });
 
-  it("新一代与新分档零登记上架：版本升序，同版本内裸别名在前；展示名按后缀分词", async () => {
+  it("新一代与新分档零登记上架：默认模型在首，其余版本降序，同版本内裸别名在前；展示名按后缀分词", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ data: [
@@ -135,13 +135,22 @@ describe("fetchChatModels", () => {
     }));
     const list = await fetchChatModels(ctx, 3500);
     expect(openaiIds(list)).toEqual([
-      "gpt-5.6-luna", "gpt-5.6-sol", "gpt-6", "gpt-6-astra", "gpt-6-chat-latest", "gpt-6.1-nova",
+      "gpt-5.6-luna", "gpt-6.1-nova", "gpt-6", "gpt-6-astra", "gpt-6-chat-latest", "gpt-5.6-sol",
     ]);
     expect(list.find((m) => m.id === "gpt-6-astra")!.name).toBe("GPT-6 Astra");
     expect(list.find((m) => m.id === "gpt-6")!.name).toBe("GPT-6");
     expect(list.find((m) => m.id === "gpt-6-chat-latest")!.name).toBe("GPT-6 Chat Latest");
     expect(list.find((m) => m.id === "gpt-6.1-nova")!.name).toBe("GPT-6.1 Nova");
     expect(list.find((m) => m.id === "gpt-6-astra")!.minTier).toBe("pro");
+  });
+
+  it("宿主另指定默认模型时，提到首位的是它，原内置免费模型回到版本序里", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: [{ id: "gpt-5.6-luna" }, { id: "gpt-6-luna" }, { id: "gpt-6.1-sol" }] }),
+    }));
+    const list = await fetchChatModels(ctxWith({ openai: { apiKey: "k" } }, ["gpt-6-luna"]), 3700);
+    expect(openaiIds(list)).toEqual(["gpt-6-luna", "gpt-6.1-sol", "gpt-5.6-luna"]);
   });
 
   it("未登记牌价的模型进目录时打 [models] unpriced 日志，已登记的不打", async () => {
@@ -165,7 +174,7 @@ describe("fetchChatModels", () => {
       ] }),
     }));
     const list = await fetchChatModels(ctx, 4000);
-    expect(openaiIds(list)).toEqual(["gpt-5.6", "gpt-5.6-luna", "gpt-5.6-sol"]);
+    expect(openaiIds(list)).toEqual(["gpt-5.6-luna", "gpt-5.6", "gpt-5.6-sol"]);
     expect(list.find((m) => m.id === "gpt-5.6")!.name).toBe("GPT-5.6");
   });
 
