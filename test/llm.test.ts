@@ -430,6 +430,18 @@ describe("callChat · 按模型选厂商（DeepSeek）", () => {
     expect(r.content).toBe("最终答案");
   });
 
+  it("usage 带缓存写入明细 → 归一化附 cache_write_tokens", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        output: [{ type: "message", content: [{ type: "output_text", text: "x" }] }],
+        usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 90 }, output_tokens: 5 },
+      }),
+    }));
+    const r = await callChat(ctxWith({ openai: { apiKey: "k" } }), { messages: MSGS, model: "gpt-6.2-sol", maxTokens: 100 });
+    expect(r.usage).toEqual({ prompt_tokens: 100, completion_tokens: 5, cache_write_tokens: 90 });
+  });
+
   it("usage 带缓存命中明细 → 归一化附 cached_tokens", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
       ok: true,

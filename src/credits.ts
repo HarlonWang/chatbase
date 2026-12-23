@@ -4,9 +4,8 @@ import type { ChatContext, Tier } from "./config.js";
 import { priceOf, providerOf, type ModelPrice } from "./providers.js";
 import type { Usage } from "./usage.js";
 
-// 模型牌价登记在 providers.ts 各厂商的 prices 段（微美元 / 1M tokens）；cachedInPerM 是缓存命中 input 的价，缺省按 inPerM 全价。
-// 新模型不登记也能上架（准入不看牌价），但会按 DEFAULT_PRICE 计成本：
-// 取远高于在售旗舰的价，未知模型宁可早熔断，也不低估成本
+// 模型牌价登记在 providers.ts 各厂商的 prices 段（微美元 / 1M tokens）。
+// 没登记牌价的模型不提供，正常流量走不到 DEFAULT_PRICE；它只兜「直接拿未知 id 来计价」的调用方，取远高于在售旗舰的价，宁可高估
 const DEFAULT_PRICE: ModelPrice = { inPerM: 30_000_000, outPerM: 150_000_000 }; // $30 / $150
 
 /** identities 行 */
@@ -172,10 +171,15 @@ export function computeTrueCostMicros(
   searchCalls = 0,
   cachedTokens = 0,
   imageGenerationCalls = 0,
+  cacheWriteTokens = 0,
 ): number {
   const price = priceOf(model as string) ?? DEFAULT_PRICE;
   const cached = Math.min(Math.max(cachedTokens, 0), tokensIn);
-  const inputMicros = (tokensIn - cached) * price.inPerM + cached * (price.cachedInPerM ?? price.inPerM);
+  // 上游的 input_tokens 含命中与写入两部分，剩下的才是普通 input
+  const written = Math.min(Math.max(cacheWriteTokens, 0), tokensIn - cached);
+  const inputMicros = (tokensIn - cached - written) * price.inPerM
+    + cached * (price.cachedInPerM ?? price.inPerM)
+    + written * (price.cacheWriteInPerM ?? price.inPerM);
   const provider = providerOf(model as string);
   return Math.ceil((inputMicros + tokensOut * price.outPerM) / 1_000_000)
     + searchCalls * provider.searchCallMicros
@@ -286,7 +290,9 @@ export async function settleUsage(
   const tokensIn = usage?.prompt_tokens ?? 0;
   const tokensOut = usage?.completion_tokens ?? 0;
   const imageGenerationCalls = usage?.image_generation_calls ?? 0;
-  const trueCost = costMicros ?? computeTrueCostMicros(model, tokensIn, tokensOut, usage?.search_calls ?? 0, usage?.cached_tokens ?? 0, imageGenerationCalls);
+  const trueCost = costMicros ?? computeTrueCostMicros(
+    model, tokensIn, tokensOut, usage?.search_calls ?? 0, usage?.cached_tokens ?? 0, imageGenerationCalls, usage?.cache_write_tokens ?? 0,
+  );
   // 失败没给原因统一记 unknown 而非 NULL——NULL 已被历史行占用为「无从得知」
   const reason = ok ? null : (failReason ?? "unknown");
   // 开了生图但模型判断不必出图：只按普通 chat 计，多预扣的部分退还

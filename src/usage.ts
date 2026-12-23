@@ -5,6 +5,8 @@ export interface Usage {
   completion_tokens: number;
   /** 缓存命中的 input tokens；缓存价与全价差 10～30 倍，计费按此折算 */
   cached_tokens?: number;
+  /** 写入缓存的 input tokens；OpenAI 5.6 起按 input 的 1.25 倍收费 */
+  cache_write_tokens?: number;
   search_calls?: number;
   image_generation_calls?: number;
 }
@@ -18,6 +20,8 @@ export function normalizeUsage(usage: any): Usage | null {
   };
   const cached = usage.input_tokens_details?.cached_tokens ?? usage.prompt_tokens_details?.cached_tokens ?? 0;
   if (cached > 0) out.cached_tokens = cached;
+  const cacheWrite = usage.input_tokens_details?.cache_write_tokens ?? 0;
+  if (cacheWrite > 0) out.cache_write_tokens = cacheWrite;
   return out;
 }
 

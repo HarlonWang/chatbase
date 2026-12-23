@@ -75,6 +75,16 @@ describe("settleUsage 与 reclaimOrphanedPending 的幂等锁", () => {
     expect((await identityRow(g.identity!.id)).balance).toBe(DAILY_GRANT.anonymous - 1);
   });
 
+  it("ok 结算的成本按官方牌价，含缓存命中与写入", async () => {
+    const g = await gate();
+    await settleUsage(C, {
+      identity: g.identity!, tier: "anonymous", feature: "chat", model: "gpt-6.2-sol", credits: 1, ok: true, day, eventId: g.eventId,
+      usage: { prompt_tokens: 12000, completion_tokens: 100, cached_tokens: 4000, cache_write_tokens: 7000, search_calls: 1 },
+    });
+    // 输入 19900 + 输出 100×10 + 搜索 10000
+    expect((await eventRow(g.eventId!)).true_cost_micros).toBe(30_900);
+  });
+
   it("失败结算：认领 + 当日退款同批；重复结算不再退第二次", async () => {
     const g = await gate();
     const fail = () => settleUsage(C, { identity: g.identity!, tier: "anonymous", feature: "chat", model: "gpt-5.6-luna", credits: 1, usage: null, ok: false, day, eventId: g.eventId, failReason: "upstream_error" });

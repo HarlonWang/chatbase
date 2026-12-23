@@ -12,7 +12,7 @@ The client half is [chatbase-kmp](https://github.com/HarlonWang/chatbase-kmp), a
 ## What you get
 
 - **Four endpoints, one mount.** `POST /api/chat` (SSE or JSON), `GET /api/chat/models`, `POST /api/chat/transcribe`, `GET /api/quota`, plus generated-image serving.
-- **Multi-provider with one request shape.** Provider quirks live in one registry file; the catalog is pulled from each provider's `/models` and filtered by admission rules, so new models show up without a deploy.
+- **Multi-provider with one request shape.** Provider quirks live in one registry file; the catalog is pulled from each provider's `/models` and filtered by admission rules. A model is offered only once its price is registered, because a model without a price cannot be costed; unregistered ones are logged as `[models] unpriced model withheld`.
 - **A ledger, not a counter.** Daily grants per tier, atomic pre-charge, settlement with true cost in micro-dollars, refunds on failure, a global dollar circuit breaker, and a cron that reclaims orphaned charges. `balance` is a cache; the truth is always Σgrants − Σevents.
 - **Hosted tools.** Web search and image generation ride on the main model as tools, priced per call, gated by tier.
 - **Nothing about users.** Identity comes from your `resolveTier`; Pro is whatever you say it is.
