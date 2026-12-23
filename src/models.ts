@@ -4,7 +4,7 @@
 import type { ProviderContext, ProviderId, Tier } from "./config.js";
 import { isRegionBlocked, fetchWithRelayFallback } from "./llm.js";
 import {
-  PROVIDER_LIST, canonicalModel, capsOf, minTierOf, providerOwning, hasModelPrice,
+  PROVIDER_LIST, canonicalModel, capsOf, compareModelIds, minTierOf, providerOwning, hasModelPrice,
   type ModelCaps, type Provider,
 } from "./providers.js";
 
@@ -66,7 +66,7 @@ export function resolveModel(scope: ModelScope, tier: Tier, requested: unknown):
 
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1h：成功结果缓存久一点，别每请求都打厂商
 const FAILURE_TTL_MS = 60 * 1000;    // 任一家拉取失败只缓存 1 分钟，尽快自愈
-let modelsCache: { list: ModelEntry[]; expiresAt: number } | null = null;
+let modelsCache: { key: string; list: ModelEntry[]; expiresAt: number } | null = null;
 let lastGood: Partial<Record<ProviderId, string[]>> = {}; // 上次成功拉到的 id 列表；拉取失败时沿用，避免目录闪没
 
 /** 测试用：清模型缓存 */
@@ -74,6 +74,10 @@ export function clearModelsCache(): void {
   modelsCache = null;
   lastGood = {};
 }
+
+// 目录的档位、排序、启用厂商都随配置变，换了配置不能沿用旧目录
+const cacheKey = (scope: ModelScope): string =>
+  JSON.stringify([PROVIDER_LIST.filter((p) => enabled(scope.providers, p)).map((p) => p.id), scope.freeModels]);
 
 const entry = (scope: ModelScope, id: string, provider: Provider): ModelEntry => ({
   id, name: provider.catalog.displayName(id), minTier: minTierOf(id, scope.freeModels),
@@ -131,16 +135,22 @@ function logDrift(p: Provider, upstream: Set<string>, offered: string[]): void {
 }
 
 /**
- * 供选择器用的统一目录（缓存 1h）：按注册表顺序逐家追加，每家内部按该家的 sort 排。
+ * 供选择器用的统一目录（缓存 1h）：按注册表顺序逐家追加，每家内部按 compareModelIds 排，默认模型提到所属厂商的首位——
+ * 免费用户只能用它，不能让他先翻过一串锁着的新模型。
  * 一家拉取失败只影响它自己那段。
  */
 export async function fetchChatModels(ctx: ModelScope, now: number = Date.now()): Promise<ModelEntry[]> {
-  if (modelsCache && modelsCache.expiresAt > now) return modelsCache.list;
+  const key = cacheKey(ctx);
+  if (modelsCache?.key === key && modelsCache.expiresAt > now) return modelsCache.list;
 
   const results = await Promise.all(PROVIDER_LIST.map((p) => fetchProviderModels(ctx, p)));
   const ok = results.every((r) => r.ok);
-  const list = PROVIDER_LIST.flatMap((p, i) => [...results[i].ids].sort(p.catalog.sort).map((id) => entry(ctx, id, p)));
+  const first = defaultModel(ctx);
+  const list = PROVIDER_LIST.flatMap((p, i) =>
+    [...results[i].ids]
+      .sort((a, b) => Number(b === first) - Number(a === first) || compareModelIds(a, b))
+      .map((id) => entry(ctx, id, p)));
   // 失败降级只短缓存，避免一次冷拉失败让 chip 全局隐身 1h
-  modelsCache = { list, expiresAt: now + (ok ? CACHE_TTL_MS : FAILURE_TTL_MS) };
+  modelsCache = { key, list, expiresAt: now + (ok ? CACHE_TTL_MS : FAILURE_TTL_MS) };
   return list;
 }

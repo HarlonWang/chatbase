@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
-  PROVIDERS, providerOf, providerOwning, capsOf, minTierOf, priceOf, canonicalModel, parseGptModel,
+  PROVIDERS, providerOf, providerOwning, capsOf, minTierOf, priceOf, canonicalModel, compareModelIds, parseGptModel,
 } from "../src/providers.js";
 
 describe("providers 注册表", () => {
@@ -93,15 +93,32 @@ describe("providers 注册表", () => {
     expect(PROVIDERS.openai.searchCallMicros).toBe(10_000);
   });
 
-  it("每家条目形状完整：id 与键一致、Responses API 前缀、目录策略四件套、别名目标可准入", () => {
+  it("每家条目形状完整：id 与键一致、Responses API 前缀、目录策略三件套、别名目标可准入", () => {
     for (const [key, p] of Object.entries(PROVIDERS)) {
       expect(p.id).toBe(key);
       expect(p.baseUrl).toMatch(/\/v1$/);
-      for (const k of ["owns", "admit", "displayName", "sort"] as const) expect(typeof p.catalog[k]).toBe("function");
+      for (const k of ["owns", "admit", "displayName"] as const) expect(typeof p.catalog[k]).toBe("function");
       expect(Array.isArray(p.catalog.free)).toBe(true);
       for (const id of p.catalog.free) expect(p.catalog.owns(id) && p.catalog.admit(id)).toBe(true);
       for (const target of Object.values(p.aliases)) expect(p.catalog.owns(target) && p.catalog.admit(target)).toBe(true);
       for (const id of Object.keys(p.prices)) expect(p.catalog.owns(id)).toBe(true);
     }
+  });
+});
+
+describe("compareModelIds（目录排序，所有厂商共用）", () => {
+  const sorted = (ids: string[]) => [...ids].sort(compareModelIds);
+
+  it("版本降序，同版本字母序、裸名在前；次版本按数值比", () => {
+    expect(sorted(["gpt-5.6-sol", "gpt-6-astra", "gpt-6", "gpt-6.1-sol"])).toEqual(["gpt-6.1-sol", "gpt-6", "gpt-6-astra", "gpt-5.6-sol"]);
+    expect(sorted(["glm-5.3-flash", "glm-5.3", "glm-5.4", "glm-5.10"])).toEqual(["glm-5.10", "glm-5.4", "glm-5.3", "glm-5.3-flash"]);
+  });
+  it("不带版本号的排最前", () => {
+    expect(sorted(["deepseek-v4-pro", "deepseek-v5-pro", "deepseek-flash"])).toEqual(["deepseek-flash", "deepseek-v5-pro", "deepseek-v4-pro"]);
+    expect(sorted(["deepseek-pro", "deepseek-flash"])).toEqual(["deepseek-flash", "deepseek-pro"]);
+  });
+  it("尚未接入的命名也适用：连字符次版本、日期快照不当次版本", () => {
+    expect(sorted(["claude-opus-5-20260101", "claude-haiku-5-5", "claude-opus-5-6", "claude-haiku-4-5-20251001"]))
+      .toEqual(["claude-opus-5-6", "claude-haiku-5-5", "claude-opus-5-20260101", "claude-haiku-4-5-20251001"]);
   });
 });
