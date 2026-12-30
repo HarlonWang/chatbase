@@ -136,6 +136,8 @@
 | 生图进度 **[v3 新增]** | `{"imageGeneration":{"state":"generating"}}` / `{"imageGeneration":{"state":"done"}}` | 一次图片生成开始 / 完成（`done` 紧接在图片 delta 之前）；一条消息内最多一次。**生成的图片不单独成帧**：以 Markdown 图片 `\n\n![](https://…/api/chat/generated-images/<uuid>.jpg)\n\n` 作为普通 `delta` 下发，客户端按 Markdown 渲染即可，无需识别本帧 |
 | 收尾 | `{"done":true}` | 正常结束。将来可能附带元信息键，客户端忽略未知键即可 |
 
+保活：流未结束时，服务端每 15 秒发一行 SSE 注释 `: keep-alive` 加空行，用于覆盖模型思考、搜索、生图等没有事件可发的阶段。它不是事件帧，客户端必须忽略所有不以 `data:` 开头的行；空闲超时应按「收到任意字节」重置，且不短于 60 秒。收到保活只说明连接还在，不代表上游有进展。
+
 语义保证：
 
 - `done` 只在上游完整走完后发出，收到 `done` 表示本次已计额度。

@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from "vitest";
-import { sseOneShot, upstreamToSSE } from "../src/sse.js";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { KEEP_ALIVE_INTERVAL_MS, sseOneShot, upstreamToSSE } from "../src/sse.js";
 import type { Usage } from "../src/usage.js";
 
 // ---------------------------------------------------------------------------
@@ -199,6 +199,58 @@ describe("upstreamToSSE 客户端断连处理", () => {
     expect(order).toEqual(["onComplete", "streamClosed"]);
     expect(tasks).toHaveLength(1);
     await Promise.all(tasks);
+  });
+});
+
+describe("upstreamToSSE 保活", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+
+  const readText = async (reader: ReadableStreamDefaultReader<Uint8Array>) =>
+    new TextDecoder().decode((await reader.read()).value);
+
+  it("上游静默期间按间隔发注释行，之后正文与 done 照常", async () => {
+    const up = makeManualUpstream();
+    const onComplete = vi.fn();
+    const reader = upstreamToSSE(up.response, { onComplete }).body!.getReader();
+
+    await vi.advanceTimersByTimeAsync(KEEP_ALIVE_INTERVAL_MS * 2);
+    expect(await readText(reader)).toBe(": keep-alive\n\n");
+    expect(await readText(reader)).toBe(": keep-alive\n\n");
+
+    up.push("想好了");
+    up.finish();
+    expect(await readText(reader)).toBe('data: {"delta":"想好了"}\n\n');
+    expect(await readText(reader)).toBe('data: {"done":true}\n\n');
+    expect((await reader.read()).done).toBe(true);
+    expect(onComplete).toHaveBeenCalledWith("想好了", null); // 注释行不混进正文
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("间隔短于客户端 60 秒空闲超时，且留有余量", () => {
+    expect(KEEP_ALIVE_INTERVAL_MS * 3).toBeLessThan(60_000);
+  });
+
+  it("上游断流后停止", async () => {
+    const up = makeManualUpstream();
+    const res = upstreamToSSE(up.response);
+    expect(vi.getTimerCount()).toBe(1);
+    up.fail();
+    await expect(res.text()).rejects.toThrow();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("客户端断开后立即停止，后台续读不受影响", async () => {
+    const up = makeManualUpstream();
+    const onComplete = vi.fn();
+    const tasks: Promise<unknown>[] = [];
+    const res = upstreamToSSE(up.response, { onComplete, waitUntil: (p) => tasks.push(p) });
+    await res.body!.cancel();
+    expect(vi.getTimerCount()).toBe(0);
+    up.push("全文");
+    up.finish();
+    await Promise.all(tasks);
+    expect(onComplete).toHaveBeenCalledWith("全文", null);
   });
 });
 
