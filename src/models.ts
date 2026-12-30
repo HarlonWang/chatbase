@@ -131,10 +131,14 @@ async function fetchProviderModels(ctx: ModelScope, p: Provider): Promise<{ ids:
 
 // 厂商目录与我方登记的两向漂移，固定前缀便于日志搜索：
 //   unpriced —— 厂商新上、我方未登记牌价的模型，暂不上架，要人补价
+//   variant withheld —— 名字像专用变体而没上架的新模型，要人看一眼是不是正式档位；已登记牌价的视为看过
 //   missing upstream —— 我方牌价 / 覆盖 / 别名目标里仍引用、厂商已不再列出的模型（改名或退役）
 function logDrift(p: Provider, upstream: Set<string>, admitted: string[]): void {
   for (const id of admitted) {
     if (!hasModelPrice(id)) console.error(`[models] unpriced model withheld: ${id}`);
+  }
+  for (const id of upstream) {
+    if (p.catalog.variant?.(id) && !hasModelPrice(id)) console.error(`[models] variant withheld: ${id}`);
   }
   const registered = new Set([...Object.keys(p.prices), ...Object.keys(p.overrides), ...Object.values(p.aliases)]);
   for (const id of registered) {

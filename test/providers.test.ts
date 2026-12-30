@@ -78,6 +78,20 @@ describe("providers 注册表", () => {
     expect(displayName("glm-5.3-flash")).toBe("GLM-5.3 Flash");
   });
 
+  it("OpenAI 准入看版本与档名：一个词的档名放行（含没见过的），带第二个词的是专用变体", () => {
+    const { admit, variant } = PROVIDERS.openai.catalog;
+    for (const id of ["gpt-5.6-luna", "gpt-6.3-astra", "gpt-6", "gpt-7-nova"]) {
+      expect([id, admit(id), variant!(id)]).toEqual([id, true, false]);
+    }
+    for (const id of ["gpt-6.3-astra-healthcare", "gpt-6-chat-latest"]) {
+      expect([id, admit(id), variant!(id)]).toEqual([id, false, true]);
+    }
+    // 旧代与日期快照两边都不算：不提供，也不必提醒
+    for (const id of ["gpt-5.5", "gpt-5.1-codex-max", "gpt-6-astra-2026-09-10"]) {
+      expect([id, admit(id), variant!(id)]).toEqual([id, false, false]);
+    }
+  });
+
   it("展示名从 id 推导", () => {
     expect(PROVIDERS.deepseek.catalog.displayName("deepseek-flash")).toBe("DeepSeek Flash");
     expect(PROVIDERS.deepseek.catalog.displayName("deepseek-v4-pro")).toBe("DeepSeek V4 Pro");

@@ -40,8 +40,13 @@ describe("resolveModel（服务端模型强制）", () => {
     expect(resolveModel(ALL, "user", "gpt-5.6-sol")).toBe(DEFAULT_MODEL);
   });
   it("pro：已登记牌价的新一代与变体 → 用之", () => {
-    for (const id of ["gpt-6-astra", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.3-astra-healthcare"]) {
+    for (const id of ["gpt-6-astra", "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra"]) {
       expect(resolveModel(ALL, "pro", id)).toBe(id);
+    }
+  });
+  it("pro：档名带第二个词的专用变体有牌价也不提供 → 降级默认", () => {
+    for (const id of ["gpt-6.3-astra-healthcare", "gpt-6-luna-healthcare"]) {
+      expect(resolveModel(ALL, "pro", id)).toBe(DEFAULT_MODEL);
     }
   });
   it("pro：形状合法但没登记牌价 → 降级默认（算不出成本的模型不提供）", () => {
@@ -127,7 +132,7 @@ describe("fetchChatModels", () => {
     expect(list.filter((m) => m.provider === "openai").every((m) => m.id === "gpt-5.6-luna" || m.minTier === "pro")).toBe(true);
   });
 
-  it("只列已登记牌价的模型：默认模型在首，其余版本降序，同版本按字母序；展示名按后缀分词", async () => {
+  it("只列已登记牌价的模型，不列 healthcare 变体：默认模型在首，其余版本降序，同版本按字母序；展示名按后缀分词", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({ data: [
@@ -138,10 +143,9 @@ describe("fetchChatModels", () => {
     }));
     const list = await fetchChatModels(ctx, 3500);
     expect(openaiIds(list)).toEqual([
-      "gpt-5.6-luna", "gpt-6.3-astra", "gpt-6.3-astra-healthcare", "gpt-6-astra", "gpt-6-sol", "gpt-5.6-sol",
+      "gpt-5.6-luna", "gpt-6.3-astra", "gpt-6-astra", "gpt-6-sol", "gpt-5.6-sol",
     ]);
     expect(list.find((m) => m.id === "gpt-6-astra")!.name).toBe("GPT-6 Astra");
-    expect(list.find((m) => m.id === "gpt-6.3-astra-healthcare")!.name).toBe("GPT-6.3 Astra Healthcare");
     expect(list.find((m) => m.id === "gpt-6-astra")!.minTier).toBe("pro");
   });
 
@@ -166,6 +170,20 @@ describe("fetchChatModels", () => {
     const msgs = err.mock.calls.map((c) => String(c[0]));
     expect(msgs).toContain("[models] unpriced model withheld: gpt-6.1-nova");
     expect(msgs.some((m) => m.includes("unpriced") && (m.includes("gpt-6-astra") || m.includes("gpt-5.6-sol")))).toBe(false);
+    err.mockRestore();
+  });
+
+  it("专用变体不进目录：没登记牌价的打 [models] variant withheld，登记过的（healthcare）不打", async () => {
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: [{ id: "gpt-6-astra" }, { id: "gpt-7-astra-fast" }, { id: "gpt-6-astra-healthcare" }] }),
+    }));
+    const list = await fetchChatModels(ctx, 3620);
+    expect(openaiIds(list)).toEqual(["gpt-5.6-luna", "gpt-6-astra"]);
+    const msgs = err.mock.calls.map((c) => String(c[0]));
+    expect(msgs).toContain("[models] variant withheld: gpt-7-astra-fast");
+    expect(msgs.some((m) => m.includes("healthcare"))).toBe(false);
     err.mockRestore();
   });
 

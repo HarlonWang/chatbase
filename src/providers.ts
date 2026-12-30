@@ -42,6 +42,8 @@ export interface Provider {
   catalog: {
     owns: (id: string) => boolean;
     admit: (id: string) => boolean;
+    /** 版本够新、只因名字是专用变体而不提供的 id。没登记牌价的会记日志，免得把两个词的新档名静默漏掉 */
+    variant?: (id: string) => boolean;
     displayName: (id: string) => string;
     /** 内置免费白名单：宿主未给 ChatConfig.models.free 时的缺省（安全下限，唯一硬编码） */
     free: string[];
@@ -66,6 +68,17 @@ export function parseGptModel(id: unknown): { major: number; minor: number; suff
   if (!m) return null;
   return { major: Number(m[1]), minor: m[2] != null ? Number(m[2]) : 0, suffix: m[3] || null };
 }
+
+/** 版本不低于 GPT_MIN_OFFERED 的合法形状，不管是不是变体 */
+function isCurrentGpt(id: string): boolean {
+  const p = parseGptModel(id);
+  if (p == null) return false;
+  const [major, minor] = GPT_MIN_OFFERED;
+  return p.major > major || (p.major === major && p.minor >= minor);
+}
+
+/** 档名只有一个词（astra / sol / terra / luna）；带第二个词的是专用变体，如 astra-healthcare、chat-latest */
+const isGptVariant = (id: string): boolean => parseGptModel(id)?.suffix?.includes("-") ?? false;
 
 /** OpenAI 牌价，参数为美元 / 1M tokens。5.6 起写缓存按 input 的 1.25 倍收费（默认 30 分钟档，我们不用 12 小时档） */
 const usd = (input: number, cached: number, output: number): ModelPrice => ({
@@ -96,13 +109,9 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     requestDefaults: {},
     catalog: {
       owns: (id) => typeof id === "string" && id.startsWith("gpt-"),
-      // 形状只看版本不看后缀：5.6 起改为分档命名（sol/terra/luna/astra）；是否上架再由牌价登记决定
-      admit(id) {
-        const p = parseGptModel(id);
-        if (p == null) return false;
-        const [major, minor] = GPT_MIN_OFFERED;
-        return p.major > major || (p.major === major && p.minor >= minor);
-      },
+      // 看版本与名字形状，不写死档名：新一代、新档名不用改这里，登记牌价即上架
+      admit: (id) => isCurrentGpt(id) && !isGptVariant(id),
+      variant: (id) => isCurrentGpt(id) && isGptVariant(id),
       /** gpt-5.6 → GPT-5.6；gpt-6-astra → GPT-6 Astra；gpt-6-chat-latest → GPT-6 Chat Latest */
       displayName(id) {
         const { suffix } = parseGptModel(id)!;
@@ -115,7 +124,7 @@ export const PROVIDERS: Record<ProviderId, Provider> = {
     aliases: {},
     overrides: {},
     // 取 developers.openai.com/api/docs/pricing 短上下文标准档（2026-12-23 核对）：usd(输入, 缓存命中, 输出)。
-    // healthcare 变体官方单列、与基础款同价
+    // healthcare 是专用变体、不上架，留价供历史口径；官方单列、与基础款同价
     prices: {
       "gpt-6.3-astra":            usd(8, 0.4, 40),
       "gpt-6.3-astra-healthcare": usd(8, 0.4, 40),
