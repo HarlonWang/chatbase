@@ -8,6 +8,7 @@ import type { Usage } from "./usage.js";
 //   data: {"source":{...}}  引用来源
 //   data: {"imageGeneration":{...}}   生图进度（图片本身走 delta 里的 Markdown）
 //   data: {"done":true}     正常收尾（可带元信息）
+//   : keep-alive            保活注释行，不是事件，客户端忽略
 // 错误不进流：429/4xx/5xx 在流开始前以普通 JSON 返回；流开始后的上游断流以流中断呈现，客户端按可重试处理。
 
 export const SSE_HEADERS: Record<string, string> = {
@@ -27,7 +28,16 @@ export interface SSEOptions {
   cancel?: () => void;
 }
 
+/**
+ * 保活间隔。推理模型出首字前可能静默几十秒，而客户端连续 60 秒收不到字节就会断开；
+ * 取 15 秒，连丢两三次仍在限内。改大前先核对客户端的空闲超时。
+ */
+export const KEEP_ALIVE_INTERVAL_MS = 15_000;
+
 const enc = new TextEncoder();
+
+// SSE 注释行：规范要求解析端忽略，已发布的客户端也都忽略，因此不必等客户端升级
+const KEEP_ALIVE = enc.encode(": keep-alive\n\n");
 
 const event = (obj: unknown): Uint8Array => enc.encode(`data: ${JSON.stringify(obj)}\n\n`);
 
@@ -57,6 +67,7 @@ export function eventsToSSE(
   { onComplete, onAbort, waitUntil, cancel }: SSEOptions = {},
 ): Response {
   let clientGone = false;
+  let keepAlive: ReturnType<typeof setInterval> | undefined;
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -73,6 +84,16 @@ export function eventsToSSE(
         }
         if (!waitUntil) throw new Error("client disconnected");
       };
+
+      // 不判断上游是否在出字：多发一行注释无害，换来不必在每帧上重置定时器
+      keepAlive = setInterval(() => {
+        try {
+          controller.enqueue(KEEP_ALIVE);
+        } catch {
+          // 只停保活，断开的善后交给 send / cancel
+          clearInterval(keepAlive);
+        }
+      }, KEEP_ALIVE_INTERVAL_MS);
 
       const relay = (async () => {
         let fullText = "";
@@ -110,6 +131,8 @@ export function eventsToSSE(
           } catch {
             /* 客户端已断开 */
           }
+        } finally {
+          clearInterval(keepAlive);
         }
       })();
 
@@ -118,6 +141,7 @@ export function eventsToSSE(
     },
     cancel() {
       clientGone = true;
+      clearInterval(keepAlive);
       if (!waitUntil && cancel) cancel();
     },
   });
